@@ -26,6 +26,8 @@ class SpaceMemberItemResponse(BaseModel):
     deleted_at: datetime | None = Field(None, description="离职时间")
     department_names: list[str] = Field(default_factory=list, description="部门名称列表")
 
+    # 新增复合状态字段
+    status_type:str = Field(default="active", description="人员项类型：active(正式成员), pending_approval(待审批), pending_join(等待加入)")
     model_config = ConfigDict(from_attributes=True)
 
 

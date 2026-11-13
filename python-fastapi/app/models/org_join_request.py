@@ -18,7 +18,7 @@ class OrgJoinRequest(Base):
     org_id:Mapped[str] = mapped_column(String(36), nullable=False, index=True, comment="所属组织ID")
     applicant_user_id:Mapped[int]= mapped_column(Integer, nullable=False, comment="申请人用户ID")
     department_id:Mapped[str] = mapped_column(String(36),nullable=True,comment="申请加入目标部门ID")
-    target_role:Mapped[str] = mapped_column(String(20),nullable=False,comment="申请加入目标角色")
+    role:Mapped[str] = mapped_column(String(20),nullable=False,comment="申请加入目标角色")
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

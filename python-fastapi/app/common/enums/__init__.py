@@ -23,7 +23,7 @@ from .document import (
     DocumentExportFormat,
 )
 from .search import SearchContextType, SearchVisibilityType
-from .invitation import InvitationStatus,OrgType,InvitationType, OrgInvitationUserStatus
+from .invitation import InvitationStatus,OrgType,InvitationType, OrgInvitationUserStatus, MemberInviteStatus
 from .resource import ResourceType, ResourceRole, resource_role_name
 from .chat import ChatMessageRole, ChatMessageType, ChatSessionStatus
 from .notification import NotificationBizType, NotificationListType
@@ -92,4 +92,5 @@ __all__ = [
     "CollaborateResourceType",
     "SearchContextType",
     "SearchVisibilityType",
+    "MemberInviteStatus",
 ]

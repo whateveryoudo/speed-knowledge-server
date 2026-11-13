@@ -1,23 +1,26 @@
-from app.common.enums import SpaceMemberRole, OrgInvitationUserStatus
 from sqlalchemy.orm import Session
-from typing import Optional
 from app.repositories.space_department_repository import SpaceDepartmentRepository
 from app.repositories.space_member_repository import SpaceMemberRepository
-from app.repositories.org_invitation_repository import OrgInvitationRepository
-from app.models.org_invitation import OrgInvitation
-from app.models.space import Space
-from app.models.team import Team
-from app.schemas.org_invitation import (
-    OrgInvitationAcceptResponse,
-    OrgInvitationUpdateSettings,
-    OrgInvitationPublicInfo,
+from app.repositories.org_invite_link_repository import OrgInviteLinkRepository
+from app.models.org_invite_link import OrgInviteLink
+from app.schemas.org_invite_link import (
+    OrgInviteLinkResponse,
+    OrgInviteLinkAcceptResponse,
+    OrgInviteLinkUpdateSettings,
+    OrgInviteLinkPublicInfo,
 )
-from app.common.enums import OrgType, InvitationStatus
+from app.common.enums import (
+    OrgType,
+    InvitationStatus,
+    SpaceMemberRole,
+    OrgInvitationUserStatus,
+)
 from app.services.space_member_service import SpaceMemberService
 from app.services.org_join_request_service import OrgJoinRequestService
 from app.services.org_permission_service import OrgPermissionService
 from app.repositories.org_join_request_repository import OrgJoinRequestRepository
 from app.schemas.space_member import SpaceMemberAdd
+from app.services.org_admission_helper import OrgAdmissionHelper
 from fastapi import HTTPException, status
 import secrets
 import string
@@ -25,16 +28,19 @@ import string
 alphabet = string.ascii_letters + string.digits
 
 
-class OrgInvitationService:
+class OrgInviteLinkService:
+    """公开邀请链接服务"""
+
     def __init__(self, db: Session):
         self.db = db
-        self.repo = OrgInvitationRepository(db)
+        self.repo = OrgInviteLinkRepository(db)
         self.space_dept_repo = SpaceDepartmentRepository(db)
         self.join_request_repo = OrgJoinRequestRepository(db)
         self.space_member_repo = SpaceMemberRepository(db)
         self.space_member_service = SpaceMemberService(db)
         self.join_request_service = OrgJoinRequestService(db)
         self.permission_service = OrgPermissionService(db)
+        self.helper = OrgAdmissionHelper(db)
 
     @staticmethod
     def _generate_token() -> str:
@@ -48,7 +54,7 @@ class OrgInvitationService:
         org_id: str,
         data: OrgInvitationUpdateSettings,
         operator_id: int,
-    ) -> OrgInvitation:
+    ) -> OrgInviteLink:
         """点开弹出显示个人的邀请链接"""
         # 权限校验
         self.permission_service.ensure_org_admin(
@@ -59,7 +65,7 @@ class OrgInvitationService:
         )
 
         if not invitation:
-            invitation = OrgInvitation(
+            invitation = OrgInviteLink(
                 org_id=org_id,
                 org_type=org_type.value,
                 inviter_id=operator_id,
@@ -76,7 +82,8 @@ class OrgInvitationService:
 
     def save_and_get_invitation(
         self, *, token: str, data: OrgInvitationUpdateSettings, operator_id: int
-    ):
+    ) -> OrgInviteLink:
+        """邀请配置修改"""
         invitation = self.repo.get_by_token(token)
         if invitation is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="邀请链接不存在")
@@ -90,23 +97,17 @@ class OrgInvitationService:
         update_data = data.model_dump(exclude_unset=True)
         for field, value in update_data.items():
             setattr(invitation, field, value)
-        # if data.default_dept_id is not None:
-        #     invitation.default_dept_id = data.default_dept_id
-        # if data.need_approval is not None:
-        #     invitation.need_approval = data.need_approval
-        # if data.default_role is not None:
-        #     invitation.default_role = data.default_role
         self.db.commit()
         return invitation
 
-    def reset_token(self, *, token: str, operator_id: int) -> OrgInvitation:
+    def reset_token(self, *, token: str, operator_id: int) -> OrgInviteLink:
         invitation = self.repo.get_by_token(token)
         if invitation is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="邀请链接不存在")
         self.permission_service.ensure_org_admin(
             org_id=invitation.org_id,
             org_type=invitation.org_type,
-            operator_id=operator_id,
+            user_id=operator_id,
         )
         # 更新token
         invitation.token = self._generate_token()
@@ -114,7 +115,7 @@ class OrgInvitationService:
         self.db.commit()
         return invitation
 
-    def _get_active_invitation_or_404(self, token: str) -> OrgInvitation:
+    def _get_active_invitation_or_404(self, token: str) -> OrgInviteLink:
         """前置查询邀请信息"""
         invitation = self.repo.get_by_token(token)
         if invitation is None or invitation.status != InvitationStatus.ACTIVE.value:
@@ -123,110 +124,70 @@ class OrgInvitationService:
             )
         return invitation
 
-    def _resolve_org_display_info(
-        self, invitation: OrgInvitation
-    ) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
-        """解析邀请组织的一些信息"""
-        org_name = ""
-        org_icon = None
-        org_slug = None
-        default_dept_name = None
-        if invitation.org_type == OrgType.SPACE.value:
-            space = (
-                self.db.query(Space)
-                .filter(Space.id == invitation.org_id, Space.deleted_at.is_(None))
-                .first()
-            )
-            if not space:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="目标空间不存在")
-            org_icon = space.icon
-            org_name = space.name
-            org_slug = space.domain  # 这里返回空间域名
-            if invitation.default_dept_id:
-                dept = self.space_dept_repo.get_by_id(space_id=space.id,dept_id=invitation.default_dept_id)
-                default_dept_name = dept.name if dept else None
-        elif invitation.org_type == OrgType.TEAM.value:
-            team = (
-                self.db.query(Team)
-                .filter(Team.id == invitation.org_id, Team.deleted_at.is_(None))
-                .first()
-            )
-            org_icon = team.icon
-            org_name = team.name
-            org_slug = team.slug  # 这里返回团队的短链
-        return org_name, org_icon, org_slug, default_dept_name
-
-    def _resolve_user_identity(
-        self, *, invitation: OrgInvitation, user_id: int
-    ) -> OrgInvitationUserStatus:
-        """用户信息前置校验"""
-        user_status = OrgInvitationUserStatus.NOT_JOINED
-        if invitation.org_type == OrgType.SPACE.value:
-            member = self.space_member_repo.get_any_by_space_and_user(
-                space_id=invitation.org_id, user_id=user_id
-            )
-            if member and member.deleted_at is None:
-                if member.role == SpaceMemberRole.EXTERNAL:
-                    user_status = OrgInvitationUserStatus.EXTERNAL
-                else:
-                    user_status = OrgInvitationUserStatus.JOINED
-            else:
-                pending_row = self.join_request_repo.get_pending(
-                    pending_key=f"{invitation.org_type}:{invitation.org_id}:{user_id}"
-                )
-                if pending_row:
-                    user_status = OrgInvitationUserStatus.PENDING
-        elif invitation.org_type == OrgType.TEAM.value:
-            # 预留团队校验
-            pass
-
-        return user_status
-
     def get_public_info(
         self, *, token: str, current_user_id: int
     ) -> OrgInvitationPublicInfo:
         """通过token拿取相关信息"""
         invitation = self._get_active_invitation_or_404(token)
-        # 查出邀请组织的一些信息
-        (
-            org_name,
-            org_icon,
-            org_slug,
-            default_dept_name,
-        ) = self._resolve_org_display_info(invitation)
-        # 计算登录人身份
-        user_status = self._resolve_user_identity(
-            invitation=invitation, user_id=current_user_id
+        org_type = OrgType(invitation.org_type)
+        org_id = invitation.org_id
+        dept_id = invitation.default_dept_id
+        need_approval = invitation.need_approval
+        inviter = invitation.inviter
+        # 2. 公共部分：解析组织显示信息、当前登录人状态、邀请人姓名
+        org_name, org_icon, org_slug, dept_name = self.helper.resolve_org_display_info(
+            org_type=org_type,
+            org_id=org_id,
+            dept_id=dept_id,
         )
-        inviter_name = (
-            invitation.inviter.nickname or invitation.inviter.username
-            if invitation.inviter
-            else "管理员"
-        )
-
-        return OrgInvitationPublicInfo(
+        # 调 helper 查在职状态
+        user_status = self.helper.check_existing_member_status(
+            org_type=org_type,
             org_id=invitation.org_id,
-            org_type=OrgType(invitation.org_type),
+            user_id=current_user_id,
+        )
+        if not user_status:
+            # 去审批单找
+            pending_key = f"{invitation.org_type}:{invitation.org_id}:{current_user_id}"
+            if self.join_request_repo.get_pending(pending_key=pending_key):
+                user_status = OrgInvitationUserStatus.PENDING
+            else:
+                user_status = OrgInvitationUserStatus.NOT_JOINED
+        inviter_name = (inviter.nickname or inviter.username) if inviter else "管理员"
+        # 3. 统一构建返回 DTO
+        return OrgInvitationPublicInfo(
+            org_id=org_id,
+            org_type=org_type,
             org_name=org_name,
             org_icon=org_icon,
             org_slug=org_slug,
             inviter_name=inviter_name,
-            need_approval=invitation.need_approval,
-            default_dept_id=invitation.default_dept_id,
-            default_dept_name=default_dept_name,
+            need_approval=need_approval,
+            default_dept_id=dept_id,
+            default_dept_name=dept_name,
             user_status=user_status,
         )
 
-    def accept_invitation(self, *, token: str, user_id: int):
+    def accept_invitation(self, *, token: str, user_id: int) -> OrgInvitationAcceptResponse:
         """点击加入"""
         invitation = self._get_active_invitation_or_404(token)
 
-        _, _, org_slug, _ = self._resolve_org_display_info(invitation)
-
-        user_status = self._resolve_user_identity(
-            invitation=invitation, user_id=user_id
+        _, _, org_slug, _ = self.helper.resolve_org_display_info(
+            org_type=OrgType(invitation.org_type),
+            org_id=invitation.org_id,
+            dept_id=invitation.default_dept_id,
         )
 
+        user_status = self.helper.check_existing_member_status(
+            org_type=OrgType(invitation.org_type),
+            org_id=invitation.org_id,
+            user_id=user_id,
+        )
+        if not user_status:
+            # 未在人员表，需要查询是否在审批记录里面
+            pending_key = f"{invitation.org_type}:{invitation.org_id}:{user_id}"
+            if self.join_request_repo.get_pending(pending_key=pending_key):
+                user_status = OrgInvitationUserStatus.PENDING
         if (
             user_status == OrgInvitationUserStatus.JOINED
             or user_status == OrgInvitationUserStatus.PENDING
@@ -246,7 +207,9 @@ class OrgInvitationService:
                     else SpaceMemberRole.MEMBER
                 )
                 dept_id = invitation.default_dept_id
-                if dept_id and not self.space_dept_repo.get_by_id(space_id=invitation.org_id,dept_id=dept_id):
+                if dept_id and not self.space_dept_repo.get_by_id(
+                    space_id=invitation.org_id, dept_id=dept_id
+                ):
                     # 如果加入前部门被删除了， 会挂载到根部门下
                     dept_id = None
                 self.space_member_service.add_or_restore_member(
@@ -270,9 +233,8 @@ class OrgInvitationService:
             org_type=OrgType(invitation.org_type),
             org_id=invitation.org_id,
             applicant_user_id=user_id,
-            target_role=invitation.default_role,
+            role=invitation.default_role,
             department_id=invitation.default_dept_id,
-            # 这里目前没有同意/拒绝信息
             apply_message=None,
         )
         self.db.commit()

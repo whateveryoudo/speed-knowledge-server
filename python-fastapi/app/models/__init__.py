@@ -28,8 +28,9 @@ from .knowledge_group_relation import KnowledgeGroupRelation
 from .resource_access_setting import ResourceAccessSetting
 from .resource_grant import ResourceGrant
 from .resource_access_request import ResourceAccessRequest
-from .org_invitation import OrgInvitation
+from .org_invite_link import OrgInviteLink
 from .org_join_request import OrgJoinRequest
+from .org_direct_invite import OrgDirectInvite
 
 __all__ = [
     "User",
@@ -62,6 +63,7 @@ __all__ = [
     "ResourceAccessSetting",
     "ResourceGrant",
     "ResourceAccessRequest",
-    "OrgInvitation",
-    "OrgJoinRequest"
+    "OrgInviteLink",
+    "OrgJoinRequest",
+    "OrgDirectInvite"
 ]

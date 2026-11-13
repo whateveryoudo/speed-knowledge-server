@@ -5,16 +5,16 @@ from datetime import datetime
 from app.db.base import Base
 import uuid
 
-class OrgInvitation(Base):
+class OrgInviteLink(Base):
     """组织邀请链接模型"""
-    __tablename__ = 'org_invitation'
+    __tablename__ = 'org_invite_link'
     #  这里唯一键绑定多绑定了邀请人：同一空间下，单用户唯一
     __table_args__ = (
         UniqueConstraint(
             "org_type",
             "org_id",
             "inviter_id",
-            name="uq_org_invitation_user"
+            name="uq_org_invite_link_user"
         ),
         {
             "comment": "组织邀请链接配置"
@@ -56,5 +56,5 @@ class OrgInvitation(Base):
         comment="更新时间",
     )
     # 关系
-    inviter = relationship("User", primaryjoin="OrgInvitation.inviter_id == User.id", foreign_keys=[inviter_id])
+    inviter = relationship("User", primaryjoin="OrgInviteLink.inviter_id == User.id", foreign_keys=[inviter_id])
   

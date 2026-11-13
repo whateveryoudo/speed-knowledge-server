@@ -57,7 +57,7 @@ class OrgJoinRequestService:
         org_type: OrgType,
         org_id: str,
         applicant_user_id: int,
-        target_role: str = "member",
+        role: str = "member",
         department_id: Optional[str] = None,
         apply_message: Optional[str] = None,
     ) -> OrgJoinRequest:
@@ -76,7 +76,7 @@ class OrgJoinRequestService:
             org_id=org_id,
             applicant_user_id=applicant_user_id,
             department_id=department_id,
-            target_role=target_role,
+            role=role,
             status=ApprovalStatus.PENDING.value,
             apply_message=apply_message,
             pending_key=pending_key,
@@ -111,7 +111,7 @@ class OrgJoinRequestService:
             user_id=reviewer_id
         )
         if access_request.status != ApprovalStatus.PENDING.value:
-            raise HTTPException(status_code=409, detail="该申请已被处理，无法重复操作")
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该申请已被处理，无法重复操作")
 
         if audit_in.status == ApprovalStatus.APPROVED:
             # 加入到组织
@@ -124,7 +124,7 @@ class OrgJoinRequestService:
                     space_id=access_request.org_id,
                     data=SpaceMemberAdd(
                         user_id=access_request.applicant_user_id,
-                        role=access_request.target_role,
+                        role=access_request.role,
                         department_ids=[dept_id]
                         if dept_id
                         else [],
