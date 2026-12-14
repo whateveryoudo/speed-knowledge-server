@@ -58,12 +58,13 @@ class Settings(BaseSettings):
     ALIYUN_DM_ACCESS_KEY_SECRET: str 
     ALIYUN_DM_ACCOUNT_NAME: str
     ALIYUN_DM_FROM_ALIAS: str
-    ALIYUN_DM_TEMPLATE_ID: str
     ALIYUN_DM_REGION: str
-    ALIYUN_DM_REGISTER_SUBJECT: str
     EMAIL_CODE_EXPIRE_SECONDS: int
     EMAIL_CODE_COOLDOWN_SECONDS: int
-
+     # 用户注册邮件模板
+    ALIYUN_DM_REGISTER_TEMPLATE_ID: str
+    # 直邀用户邮件模板
+    ALIYUN_DM_INVITE_TEMPLATE_ID: str
     # mq队列
 
     RABBITMQ_URL: str

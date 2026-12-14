@@ -20,6 +20,7 @@ export enum NotificationBizType {
   JOIN_COLLABORATOR = "join_collaborator",
   APPLY_COLLABORATOR = "apply_collaborator",
   FOLLOW = "follow",
+  ORG_INVITE="org_invite" //定向组织邀请
 }
 
 // 列表类型到业务类型映射(可用于后续追加类型操作)
@@ -30,7 +31,7 @@ export const listType2BizTypeMap = {
   ],
   [NotificationListType.LIKE]: [NotificationBizType.LIKE],
   [NotificationListType.FOLLOW]: [NotificationBizType.FOLLOW],
-  [NotificationListType.TODO]: [NotificationBizType.APPLY_COLLABORATOR],
+  [NotificationListType.TODO]: [NotificationBizType.APPLY_COLLABORATOR,NotificationBizType.ORG_INVITE],
   [NotificationListType.SYSTEM]: [],
   [NotificationListType.OTHER]: [NotificationBizType.JOIN_COLLABORATOR],
 };

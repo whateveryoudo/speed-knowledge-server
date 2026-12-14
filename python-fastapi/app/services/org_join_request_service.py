@@ -11,7 +11,7 @@ from app.common.enums import OrgType, ApprovalStatus
 from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from app.models.org_join_request import OrgJoinRequest
-from app.schemas.org_join_request import OrgJoinRequestAudit
+from app.schemas.org_join_request import OrgJoinRequestAudit, OrgJoinRequestItem
 from app.schemas.space_member import SpaceMemberAdd
 
 from app.models.org_join_request import OrgJoinRequest
@@ -19,6 +19,8 @@ from app.repositories.org_join_request_repository import OrgJoinRequestRepositor
 from app.repositories.space_department_repository import SpaceDepartmentRepository
 from app.services.space_member_service import SpaceMemberService
 from app.services.org_permission_service import OrgPermissionService
+from app.schemas.response import PaginationResponse
+from app.schemas.user import UserBrief
 
 class OrgJoinRequestService:
     """组织加入审批服务"""
@@ -48,6 +50,66 @@ class OrgJoinRequestService:
         if request is None:
             raise HTTPException(status_code=404, detail="审批记录不存在")
         return request
+
+    def list_requests(
+        self,
+        *,
+        org_type: OrgType,
+        org_id: str,
+        operator_id: int,
+        approval_status: Optional[ApprovalStatus] = ApprovalStatus.PENDING,
+        department_ids: Optional[list[str]] = None,
+        keyword: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> PaginationResponse[OrgJoinRequestItem]:
+        """分页查询组织加入的审批列表"""
+        self.permission_service.ensure_org_admin(
+            org_type=org_type, org_id=org_id, user_id=operator_id
+        )
+        rows, total, has_more = self.repo.paginate_by_org(
+            org_id=org_id,
+            org_type=org_type,
+            status=approval_status,
+            department_ids=department_ids,
+            keyword=keyword,
+            page=page,
+            page_size=page_size,
+        )
+        dept_name_map: dict[str, str] = {}
+        dept_ids = [r.department_id for r in rows if r.department_id]
+        if dept_ids:
+            if org_type == OrgType.SPACE:
+                depts = self.space_dept_repo.get_by_ids(
+                    space_id=org_id, dept_ids=dept_ids
+                )
+                dept_name_map = {d.id: d.name for d in depts}
+        items: list[OrgJoinRequestItem] = []
+        for r in rows:
+            items.append(
+                OrgJoinRequestItem(
+                    id=r.id,
+                    org_type=OrgType(r.org_type),
+                    org_id=r.org_id,
+                    applicant_user=UserBrief.model_validate(r.applicant),
+                    role=r.role,
+                    department_id=r.department_id,
+                    department_name=dept_name_map.get(r.department_id, "")
+                    if r.department_id
+                    else None,
+                    status=ApprovalStatus(r.status),
+                    reviewed_by=UserBrief.model_validate(r.reviewer)
+                    if r.reviewer
+                    else None,
+                    apply_message=r.apply_message,
+                    created_at=r.created_at,
+                    reviewed_at=r.reviewed_at,
+                )
+            )
+
+        return PaginationResponse(
+            page=page, page_size=page_size, total=total, items=items, has_more=has_more
+        )
 
     
 

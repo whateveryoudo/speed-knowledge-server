@@ -20,3 +20,4 @@ class NotificationBizType(str, Enum):
     SYSTEM = "system"
     JOIN_COLLABORATOR = "join_collaborator"
     APPLY_COLLABORATOR = "apply_collaborator"
+    ORG_INVITE="org_invite"

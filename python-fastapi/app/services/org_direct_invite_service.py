@@ -1,5 +1,10 @@
 """组织定向邀请服务"""
 
+from app.schemas.user import UserBrief
+from app.schemas.response import PaginationResponse
+from alembic.util import exc
+from app.db.session import SessionLocal
+from app.common.enums import NotificationBizType
 from datetime import datetime, timedelta
 from typing import Optional
 import secrets
@@ -12,15 +17,27 @@ from fastapi import HTTPException, status
 from app.common.enums import OrgType, MemberInviteStatus, OrgInvitationUserStatus
 from app.common.utils import is_duplicate_on
 from app.models.user import User
+from app.services.org_permission_service import OrgPermissionService
 from app.models.org_direct_invite import OrgDirectInvite
 from app.repositories.org_direct_invite_repository import OrgDirectInviteRepository
+from app.repositories.org_join_request_repository import OrgJoinRequestRepository
+from app.repositories.space_department_repository import SpaceDepartmentRepository
+
+# from app.repositories.team_department_repository import TeamDepartmentRepository
 from app.repositories.space_member_repository import SpaceMemberRepository
 from app.repositories.team_member_repository import TeamMemberRepository
-from app.schemas.org_invite_link import OrgInviteLinkPublicInfo, OrgInviteLinkAcceptResponse
-from app.schemas.org_direct_invite import OrgDirectInviteCreate
+from app.schemas.org_invite_link import (
+    OrgInviteLinkPublicInfo,
+    OrgInviteLinkAcceptResponse,
+)
+from app.schemas.org_direct_invite import (
+    OrgDirectInviteCreate,
+    OrgPendingCountsResponse,
+    OrgDirectInviteItem,
+)
 from app.schemas.space_member import SpaceMemberAdd
 from app.services.org_admission_helper import OrgAdmissionHelper
-import string
+from app.core.config import settings
 
 
 class OrgDirectInviteService:
@@ -34,8 +51,17 @@ class OrgDirectInviteService:
 
         self.repo = OrgDirectInviteRepository(db)
         self.space_member_repo = SpaceMemberRepository(db)
+        self.join_request_repo = OrgJoinRequestRepository(db)
+        self.space_dept_repo = SpaceDepartmentRepository(db)
         self.team_member_repo = TeamMemberRepository(db)
         self.helper = OrgAdmissionHelper(db)
+        self.permission_service = OrgPermissionService(db)
+
+    @staticmethod
+    def _build_invite_url(token: str) -> str:
+        """构建完整的邀请落地页链接"""
+        root_url = f"{settings.PUBLIC_SCHEME}://{settings.PUBLIC_ROOT_DOMAIN}"
+        return f"{root_url}/invite/org?token={token}"
 
     @staticmethod
     def _build_pending_key(*, org_type: str, org_id: str, email: str) -> str:
@@ -48,7 +74,103 @@ class OrgDirectInviteService:
         chars = string.ascii_letters + string.digits
         return "dir_" + "".join(secrets.choice(chars) for _ in range(24))
 
-    def _is_expired(self,invite_update_time: datetime):
+    def get_pending_counts(
+        self, *, org_type: OrgType, org_id: str, operator_id: int
+    ) -> OrgPendingCountsResponse:
+        """获取待处理审批和待处理直邀的数量"""
+        # 需为管理员
+        self.permission_service.ensure_org_admin(
+            org_type=org_type, org_id=org_id, user_id=operator_id
+        )
+        return OrgPendingCountsResponse(
+            direct_invite_count=self.repo.count_pending_by_org(
+                org_type=org_type, org_id=org_id
+            ),
+            join_request_count=self.join_request_repo.count_pending_by_org(
+                org_type=org_type, org_id=org_id
+            ),
+        )
+
+    def list_direct_invites(
+        self,
+        *,
+        org_type: OrgType,
+        org_id: str,
+        operator_id: int,
+        invite_status: Optional[MemberInviteStatus] = MemberInviteStatus.PENDING,
+        department_ids: Optional[list[str]] = None,
+        keyword: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> PaginationResponse[OrgDirectInviteItem]:
+        """获取组织定向邀请列表"""
+        self.permission_service.ensure_org_admin(
+            org_type=org_type, org_id=org_id, user_id=operator_id
+        )
+        rows, total, has_more = self.repo.paginate_by_org(
+            org_id=org_id,
+            org_type=org_type,
+            status=invite_status,
+            department_ids=department_ids,
+            keyword=keyword,
+            page=page,
+            page_size=page_size,
+        )
+        dept_name_map: dict[str, str] = {}
+        dept_ids = [r.department_id for r in rows if r.department_id]
+        if dept_ids:
+            if org_type == OrgType.SPACE:
+                depts = self.space_dept_repo.get_by_ids(
+                    space_id=org_id, dept_ids=dept_ids
+                )
+                dept_name_map = {d.id: d.name for d in depts}
+        items: list[OrgDirectInviteItem] = []
+        for r in rows:
+            base_time = r.updated_at or r.created_at
+            expires_at = base_time + timedelta(days=self.INVITE_EXPIRE_DAYS)
+            items.append(
+                OrgDirectInviteItem(
+                    id=r.id,
+                    org_type=OrgType(r.org_type),
+                    org_id=r.org_id,
+                    invitee_email=r.invitee_email,
+                    invitee_user=UserBrief.model_validate(r.invitee) if r.invitee else None,
+                    inviter=UserBrief.model_validate(r.inviter) if r.inviter else None,
+                    role=r.role,
+                    department_id=r.department_id,
+                    department_name=dept_name_map.get(r.department_id, "")
+                    if r.department_id
+                    else None,
+                    status=r.status,
+                    is_expired=self._is_expired(base_time),
+                    created_at=r.created_at,
+                    updated_at=r.updated_at,
+                )
+            )
+
+        return PaginationResponse(
+            page=page, page_size=page_size, total=total, items=items, has_more=has_more
+        )
+
+    def prepare_resend_invite(
+        self, *, invite_id: str, operator_id: int
+    ) -> OrgDirectInvite:
+        """重发前刷新下现有邀请的token和有效期"""
+        invite = self.get_by_id_or_404(invite_id, for_update=True)
+        self.permission_service.ensure_org_admin(
+            org_type=invite.org_type, org_id=invite.org_id, user_id=operator_id
+        )
+        if invite.status != MemberInviteStatus.PENDING.value:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="该邀请已被处理或撤销，无法重新发送"
+            )
+        invite.token = self._generate_token()  # 这里会关闭之前的的邀请链接
+        invite.updated_at = datetime.now()
+        self.db.commit()
+        self.db.refresh(invite)
+        return invite
+
+    def _is_expired(self, invite_update_time: datetime):
         expire_time = invite_update_time + timedelta(days=self.INVITE_EXPIRE_DAYS)
         return datetime.now() > expire_time
 
@@ -72,6 +194,53 @@ class OrgDirectInviteService:
 
     def _send_invite_message(self, invite: OrgDirectInvite):
         """发送邮件/站内信"""
+        from app.services.notification_service import NotificationService
+        from app.services.email_service import EmailService
+        from app.core.config import settings
+        import logging
+
+        logger = logging.getLogger(__name__)
+        org_name, _, _, dept_name = self.helper.resolve_org_display_info(
+            org_type=OrgType(invite.org_type),
+            org_id=invite.org_id,
+            dept_id=invite.department_id,
+        )
+        # 邀请的全量链接
+        full_invite_url = self._build_invite_url(invite.token)
+        # 如果是平台已经注册的用户，调用站内信发送
+        if invite.invitee_user_id:
+            notification_service = NotificationService(self.db)
+            ts = int((invite.updated_at or invite.created_at or datetime.now()).timestamp())
+            notification_service.send_notification_to_node(
+                mentioned_user_id=invite.invitee_user_id,
+                actor_user_id=invite.inviter_id,
+                biz_type=NotificationBizType.ORG_INVITE,
+                biz_id=f"direct_invite:{invite.id}:{ts}",
+                payload={
+                    "org_id": invite.org_id,
+                    "org_type": invite.org_type,
+                    "org_name": org_name,
+                    "department_name": dept_name,
+                    "token": invite.token,
+                    "invite_url": full_invite_url,
+                },
+            )
+        # 发送外部邮件
+        try:
+            email_service = EmailService()
+            inviter = invite.inviter
+            inviter_name = (inviter.nickname or inviter.username) if inviter else "管理员"
+            email_service.send_org_invite(
+                to_email=invite.invitee_email,
+                inviter_name=inviter_name,
+                org_name=org_name,
+                role=invite.role,
+                invite_url=full_invite_url,
+            )
+            # 提供新的方法发送
+            logger.info(f"已向{invite.invitee_email}发送定向邀请邮件")
+        except Exception as e:
+            logger.error(f"发送定向邀请邮件失败：{e}", exc_info=True)
 
     def ensure_pending_invite(
         self,
@@ -81,6 +250,14 @@ class OrgDirectInviteService:
         data: OrgDirectInviteCreate,
         inviter_id: str,
     ):
+        # 权限校验
+        # 1. 第一步：必须前置校验发起人是否为该 Space 或 Team 的管理员！
+        self.permission_service.ensure_org_admin(
+            org_type=org_type,
+            org_id=org_id,
+            user_id=inviter_id,
+            detail_message="您不是该组织的管理员，无权发起成员邀请",
+        )
         email = data.email.strip().lower()
         target_user = self.db.query(User).filter(User.email == email).first()
         if target_user:
@@ -118,7 +295,6 @@ class OrgDirectInviteService:
             existing_invite.updated_at = datetime.now()
             self.db.commit()
             self.db.refresh(existing_invite)
-            self._send_invite_message(existing_invite)
             return existing_invite
         # 构建新的邀请
         invite_req = OrgDirectInvite(
@@ -152,9 +328,7 @@ class OrgDirectInviteService:
                 raise
             return pending_request
 
-    def get_by_id_or_404(
-        self, id: str, *, for_update: bool = False
-    ) -> OrgDirectInvite:
+    def get_by_id_or_404(self, id: str, *, for_update: bool = False) -> OrgDirectInvite:
         """根据ID获取（邀请记录），不存在则抛出404异常"""
         invite = self.repo.get_by_id(id=id, for_update=for_update)
         if invite is None:
@@ -233,8 +407,7 @@ class OrgDirectInviteService:
         )
 
     def get_public_info(
-        self, *, token: str, current_user_id: int,
-        current_user_email: str
+        self, *, token: str, current_user_id: int, current_user_email: str
     ) -> OrgInviteLinkPublicInfo:
         """通过token拿取相关信息"""
         invitation = self._validate_pending_invite(token)
@@ -272,18 +445,24 @@ class OrgDirectInviteService:
             default_dept_name=dept_name,
             user_status=user_status,
             # 增加标识
-            is_target_matched=current_user_email == invitation.invitee_email.strip().lower()
+            is_target_matched=current_user_email
+            == invitation.invitee_email.strip().lower(),
         )
 
-    def cancel_request(
-        self, *, request_id: str, user_id: int
-    ) -> Optional[bool]:
+    def cancel_request(self, *, request_id: str, operator_id: int) -> Optional[bool]:
         """撤回操作"""
         invite = self.get_by_id_or_404(request_id, for_update=True)
-        if invite.inviter_id != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="无权限撤回此链接"
-            )
+        self.permission_service.ensure_org_admin(
+            org_type=invite.org_type,
+            org_id=invite.org_id,
+            user_id=operator_id,
+            detail_message="无权限撤销此邀请",
+        )
+        # 这里不进行邀请人1:1对应了，直接拦截角色（admin都可以撤销）
+        # if invite.inviter_id != operator_id:
+        #     raise HTTPException(
+        #         status_code=status.HTTP_403_FORBIDDEN, detail="无权限撤回此链接"
+        #     )
         if invite.status != MemberInviteStatus.PENDING.value:
             if invite.status == MemberInviteStatus.CANCELED.value:
                 raise HTTPException(
@@ -298,5 +477,10 @@ class OrgDirectInviteService:
         self.db.commit()
         return True
 
-    accept_invite = accept_request
-
+    @classmethod
+    def async_send_direct_invite_task(cls, invite_id: str):
+        """后端异步任务（这里主要指直接邀请的邮件和站内信）"""
+        with SessionLocal() as db:
+            service = cls(db)
+            invite = service.get_by_id_or_404(invite_id)
+            service._send_invite_message(invite)

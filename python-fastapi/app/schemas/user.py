@@ -1,3 +1,4 @@
+from sqlalchemy import desc
 from pydantic import BaseModel, Field, ConfigDict, field_serializer
 from datetime import datetime
 from typing import Optional
@@ -77,6 +78,8 @@ class UserBrief(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
     id: int = Field(..., description="ID")
+
+    email: Optional[str]=Field(None, description="邮箱")
     
     username: str = Field(..., description="用户名")
     nickname: Optional[str] = Field(None, description="昵称")

@@ -1,4 +1,3 @@
-from app.models.collect import Collect
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, func
 from sqlalchemy.orm import joinedload
@@ -20,7 +19,12 @@ from app.common.enums import NotificationBizType, ResourceType
 from app.models.knowledge import Knowledge
 from app.services.collaborator_service import CollaboratorService
 from app.schemas.collaborator import CollaboratorResponse
-
+import logging
+import httpx
+import uuid
+from app.core.config import settings
+from app.common.enums import NotificationBizType
+logger = logging.getLogger(__name__)
 
 class NotificationService:
     """通知服务"""
@@ -30,6 +34,44 @@ class NotificationService:
         self.document_service = DocumentService(db)
         self.knowledge_service = KnowledgeService(db)
         self.collaborator_service = CollaboratorService(db)
+    
+    def send_notification_to_node(
+        self, *,mentioned_user_id: int, actor_user_id: int, biz_type: NotificationBizType,biz_id:str ,payload: dict |None = None
+    ) -> bool:
+        """发送站内信通知给用户(这里调用nodejs服务发送站内信通知)"""
+        try:
+            # 获取服务调用token
+            nodejs_service_url = settings.NODEJS_SERVICE_URL
+            url = f"{nodejs_service_url}/notification/send"
+            body = {
+                "mentionedUserId": mentioned_user_id,
+                "actorUserId": actor_user_id,
+                "bizType": biz_type,
+                "bizId": biz_id,
+                "payload": payload or {},
+            }
+            headers = {
+                "X-Internal-Token": settings.INTERNAL_SERVICE_TOKEN,
+                "Idempotency-Key": f"{biz_type.value}:{biz_id}",
+                "X-Request-Id": str(uuid.uuid4()),
+            }
+            with httpx.Client(timeout=10.0, trust_env = False) as client:
+                response = client.post(url, json=body, headers=headers)
+                response.raise_for_status()
+                logger.info(
+                    f"Send notification to user by nodejs success:biz_id={biz_id},biz_type={biz_type}"
+                )
+        except httpx.HTTPStatusError as e:
+            logger.error(e.response.text)
+            logger.error(
+                f"Send notification to user by nodejs failed:biz_id={biz_id},biz_type={biz_type},error={e}",
+                exc_info=True,
+            )
+        except Exception as e:
+            logger.error(
+                f"Send notification to user by nodejs failed:biz_id={biz_id},biz_type={biz_type},error={e}", exc_info= True
+            )
+    
 
     def get_notification_list(
         self, query_in: NotificationSearch

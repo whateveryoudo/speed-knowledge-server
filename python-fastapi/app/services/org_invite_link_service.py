@@ -45,7 +45,7 @@ class OrgInviteLinkService:
     @staticmethod
     def _generate_token() -> str:
         """生成邀请token"""
-        return "".join(secrets.choice(alphabet) for _ in range(16))
+        return "link_" + "".join(secrets.choice(alphabet) for _ in range(16))
 
     def get_my_invitation(
         self,
@@ -126,7 +126,7 @@ class OrgInviteLinkService:
 
     def get_public_info(
         self, *, token: str, current_user_id: int
-    ) -> OrgInvitationPublicInfo:
+    ) -> OrgInviteLinkPublicInfo:
         """通过token拿取相关信息"""
         invitation = self._get_active_invitation_or_404(token)
         org_type = OrgType(invitation.org_type)
@@ -155,7 +155,7 @@ class OrgInviteLinkService:
                 user_status = OrgInvitationUserStatus.NOT_JOINED
         inviter_name = (inviter.nickname or inviter.username) if inviter else "管理员"
         # 3. 统一构建返回 DTO
-        return OrgInvitationPublicInfo(
+        return OrgInviteLinkPublicInfo(
             org_id=org_id,
             org_type=org_type,
             org_name=org_name,
@@ -168,7 +168,7 @@ class OrgInviteLinkService:
             user_status=user_status,
         )
 
-    def accept_invitation(self, *, token: str, user_id: int) -> OrgInvitationAcceptResponse:
+    def accept_invitation(self, *, token: str, user_id: int) -> OrgInviteLinkAcceptResponse:
         """点击加入"""
         invitation = self._get_active_invitation_or_404(token)
 
@@ -193,7 +193,7 @@ class OrgInviteLinkService:
             or user_status == OrgInvitationUserStatus.PENDING
         ):
             # 正在审核或者用户已经加入了，则直接进入
-            return OrgInvitationAcceptResponse(
+            return OrgInviteLinkAcceptResponse(
                 user_status=user_status,
                 org_id=invitation.org_id,
                 org_slug=org_slug or "",
@@ -222,7 +222,7 @@ class OrgInviteLinkService:
                 )
             elif invitation.org_type == OrgType.TEAM.value:
                 pass
-            return OrgInvitationAcceptResponse(
+            return OrgInviteLinkAcceptResponse(
                 user_status=OrgInvitationUserStatus.JOINED,
                 org_id=invitation.org_id,
                 org_slug=org_slug or "",
@@ -238,7 +238,7 @@ class OrgInviteLinkService:
             apply_message=None,
         )
         self.db.commit()
-        return OrgInvitationAcceptResponse(
+        return OrgInviteLinkAcceptResponse(
             user_status=OrgInvitationUserStatus.PENDING,
             org_id=invitation.org_id,
             org_slug=org_slug or "",
