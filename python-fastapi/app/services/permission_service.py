@@ -1,9 +1,11 @@
 """权限能力聚合服务"""
 
+from app.repositories.space_member_repository import SpaceMemberRepository
 from typing import TypeAlias
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from app.models.document import Document
+from app.models.space import Space
 from app.services.permission_ability_service import PermissionAbilityService
 
 from app.repositories.knowledge_repository import KnowledgeRepository
@@ -16,19 +18,21 @@ from app.common.enums import (
     KnowledgeVisibility,
     PermissionScopeType,
     DocumentVisibility,
+    ResourceRole,
+    AbilityKey, SpaceAbility, SpaceMemberRole, SpaceType
 )
 
 from app.models.permission_ability import PermissionAbility
+from app.models.permission_group import PermissionGroup
 from app.models.knowledge import Knowledge
 from app.services.resource_grant_service import ResourceGrantService
 
 
-AbilityKey: TypeAlias = KnowledgeAbility | DocumentAbility
+
 AbilityMap: TypeAlias = dict[AbilityKey, bool]
 
 
 class PermissionService:
-
     DEFAULT_ABILITY_NAME_DICT = {
         KnowledgeAbility.CREATE_BOOK: "创建知识库",
         KnowledgeAbility.CREATE_BOOK_COLLABORATOR: "创建知识库协作者",
@@ -52,8 +56,8 @@ class PermissionService:
 
         self.knowledge_repository = KnowledgeRepository(db)
         self.document_repository = DocumentRepository(db)
-        self.permission_group_repository = PermissionGroupRepository(db)
-
+        self.permission_group_repo = PermissionGroupRepository(db)
+        self.space_member_repo = SpaceMemberRepository(db)
         self.resource_grant_service = ResourceGrantService(db)
 
     def get_effective_knowledge_abilities(
@@ -71,14 +75,14 @@ class PermissionService:
         )
         if role is None:
             return {}
-        group = self.permission_group_repository.get_by_scope_role(
+        group = self.permission_group_repo.get_by_scope_role(
             scope_type=PermissionScopeType.KNOWLEDGE,
             scope_id=knowledge.id,
             role_key=role.value,
         )
-        if group is None:
-            return {}
-        return self._build_ability_dict(group.abilities)
+        return self._resolve_ability_map(
+            scope_type=PermissionScopeType.KNOWLEDGE, role=role, group=group
+        )
 
     def get_effective_document_abilities(
         self, *, user_id: int, document: Document
@@ -100,13 +104,17 @@ class PermissionService:
         )
 
         if document_role is not None:
-            document_group = self.permission_group_repository.get_by_scope_role(
+            document_group = self.permission_group_repo.get_by_scope_role(
                 scope_type=PermissionScopeType.DOCUMENT,
                 scope_id=document.id,
                 role_key=document_role.value,
             )
-            if document_group is not None:
-                document_abilities = self._build_ability_dict(document_group.abilities)
+            document_abilities = self._resolve_ability_map(
+                scope_type=PermissionScopeType.DOCUMENT,
+                role=document_role,
+                group=document_group,
+            )
+
         # 合并知识库和文档的能力
         return self._merge_ability_maps(knowledge_abilities, document_abilities)
 
@@ -125,9 +133,7 @@ class PermissionService:
             identifier
         )
         if target_knowledge is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在"
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
         if not self.has_resource_ability(
             user_id=user_id,
             resource_type=ResourceType.KNOWLEDGE,
@@ -147,9 +153,7 @@ class PermissionService:
 
         target_document = self.document_repository.get_active_by_id_or_slug(identifier)
         if not target_document:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在"
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
         if not self.has_resource_ability(
             user_id=user_id,
             resource_type=ResourceType.DOCUMENT,
@@ -174,9 +178,7 @@ class PermissionService:
         if target_type == ResourceType.DOCUMENT:
             self.assert_document_ability(user_id, target_id, DocumentAbility.DOC_SHARE)
             return
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的资源类型"
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的资源类型")
 
     def assert_knowledge_readable(
         self, user_id: int | None, identifier: str
@@ -254,17 +256,32 @@ class PermissionService:
         """权限能力列表—>能力字典"""
         result: AbilityMap = {}
         for ability in abilities:
-            key: AbilityKey | None = ability.ability_key
-            try:
-                enum_key = KnowledgeAbility(key)
-            except ValueError:
+            enum_key = None
+            for enum_cls in (KnowledgeAbility, DocumentAbility, SpaceAbility):
                 try:
-                    enum_key = DocumentAbility(key)
+                    enum_key = enum_cls(ability.ability_key)
+                    break
                 except ValueError:
-                    enum_key = None
+                    continue
             if enum_key is not None:
                 result[enum_key] = ability.enabled
         return result
+
+    @classmethod
+    def _resolve_ability_map(
+        cls,
+        *,
+        scope_type: PermissionScopeType,
+        role: ResourceRole,
+        group: PermissionGroup | None,
+    ) -> AbilityMap:
+        """基准字典打底 + DB覆盖值，如果group不存在则直接走基准字典"""
+        ability_map = PermissionAbilityService.get_default_abilities(
+            scope_type=scope_type, role_key=role
+        )
+        if group is not None and group.abilities:
+            ability_map.update(cls._build_ability_dict(group.abilities))
+        return ability_map
 
     @staticmethod
     def _merge_ability_maps(*ability_maps: AbilityMap) -> AbilityMap:
@@ -292,7 +309,7 @@ class PermissionService:
         knowledges = self.knowledge_repository.list_active_by_ids(unique_ids)
         if not knowledges:
             return result
-        groups = self.permission_group_repository.list_by_scopes(
+        groups = self.permission_group_repo.list_by_scopes(
             scope_type=PermissionScopeType.KNOWLEDGE,
             scope_ids=[knowledge.id for knowledge in knowledges],
         )
@@ -310,10 +327,11 @@ class PermissionService:
             if role is None:
                 continue
             group = groups_by_scope_role.get((knowledge.id, role.value))
-            if group is None:
-                continue
-            result[knowledge.id] = self._build_ability_dict(group.abilities)
+            result[knowledge.id] = self._resolve_ability_map(
+                scope_type=PermissionScopeType.KNOWLEDGE, role=role, group=group
+            )
         return result
+
 
     def has_resource_ability(
         self,
@@ -354,6 +372,35 @@ class PermissionService:
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="不支持的资源类型",
             )
+
+    def get_space_role_abilities(
+        self, * ,space_id: str, role: SpaceMemberRole
+    ) -> dict[SpaceAbility, bool]:
+        """根据空间角色获取能力字典"""
+        group = self.permission_group_repo.get_by_scope_role(
+            scope_type=PermissionScopeType.SPACE,
+            scope_id=space_id,
+            role_key=role.value,
+        )
+        return self._resolve_ability_map(
+            scope_type=PermissionScopeType.SPACE, role=role, group=group
+        )
+
+    def get_effective_space_abilities(
+        self, * ,user_id: int, space:Space
+    ) -> dict[SpaceAbility, bool]:
+        """获取当前登录人在空间的有效能力"""
+        role:SpaceMemberRole | None = None
+        if space.type == SpaceType.PERSONAL.value:
+            if space.owner_id == user_id:
+                role = SpaceMemberRole.OWNER
+        else:
+            member = self.space_member_repo.get_active_by_space_and_user(space_id=space.id, user_id=user_id)
+            if member is not None:
+                role = SpaceMemberRole(member.role)
+        if role is None:
+            return {}
+        return self.get_space_role_abilities(space_id=space.id,role=role)                  
 
     def list_readable_documents_by_ids(
         self, *, user_id: int | None, document_ids: list[str]

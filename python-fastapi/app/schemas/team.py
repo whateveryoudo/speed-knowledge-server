@@ -47,6 +47,7 @@ class TeamListItemResponse(TeamResponse):
     knowledge_count: int = Field(..., description="团队知识库数")
     my_role:Optional[TeamMemberRole] = Field(None, description="我在团队中的角色")
     is_joined:Optional[bool] = Field(None, description="我是否已加入团队")
+    is_pinned: bool = Field(default=False, description="是否已设为常用")
     
 class TeamDetailResponse(TeamResponse):
     member_count:int = Field(..., description="团队成员数")

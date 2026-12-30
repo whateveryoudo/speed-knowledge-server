@@ -3,6 +3,7 @@ from app.repositories.base_repository import BaseRepository
 from sqlalchemy.orm import Session, joinedload
 from app.common.enums import PermissionScopeType
 from typing import Sequence
+from sqlalchemy.exc import IntegrityError
 
 
 class PermissionGroupRepository(BaseRepository[PermissionGroup]):
@@ -25,8 +26,9 @@ class PermissionGroupRepository(BaseRepository[PermissionGroup]):
         scope_type: PermissionScopeType,
         scope_id: str,
         role_key: str,
+        for_update:bool = False
     ) -> PermissionGroup | None:
-        return (
+        query = (
             self.all_query()
             .options(joinedload(PermissionGroup.abilities))
             .filter(
@@ -34,8 +36,43 @@ class PermissionGroupRepository(BaseRepository[PermissionGroup]):
                 PermissionGroup.scope_id == str(scope_id),
                 PermissionGroup.role_key == role_key,
             )
-            .first()
         )
+        if for_update:
+            query = query.with_for_update()
+        return query.first()
+    
+    def get_or_create_by_scope_role(self,*,scope_type:PermissionScopeType,scope_id: str,role_key: str,name: str) -> PermissionGroup:
+        group = self.get_by_scope_role(
+            scope_type=scope_type,
+            scope_id=scope_id,
+            role_key=role_key,
+        )
+        if group is not None:
+            return group
+
+        group = PermissionGroup(
+            name=name,
+            role_key=role_key,
+            scope_type=scope_type.value,
+            scope_id=str(scope_id)
+        )
+        try:
+            with self.db.begin_nested():
+                self.add(group)
+                self.flush()
+            return group
+
+        except IntegrityError:
+            existing = self.get_by_scope_role(
+                scope_type=scope_type,
+                scope_id=scope_id,
+                role_key=role_key,
+                for_update=True
+            )
+            if existing is None:
+                raise
+            return existing
+        
 
     def list_by_scope(
         self, *, scope_type: PermissionScopeType, scope_id: str

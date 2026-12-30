@@ -39,3 +39,11 @@ class SpaceResponse(SpaceBase):
     current_role: Optional[SpaceMemberRole] = Field(None, description="用户在该空间的角色")
     class Config:
         from_attributes = True
+        
+class SpaceMemberPermissionSettings(BaseModel):
+    allow_member_create_team: bool
+    allow_external_invite_via_link: bool
+
+class SpaceMemberPermissionSettingsUpdate(BaseModel):
+    allow_member_create_team: Optional[bool] = Field(None, description="是否允许成员创建团队")
+    allow_external_invite_via_link: Optional[bool] = Field(None, description="是否团队成员通过链接快速邀请外部人员")    

@@ -1,15 +1,18 @@
-from sqlalchemy.orm import Session
-from app.models.knowledge_common_pin import KnowledgeCommonPin
-from app.models.knowledge import Knowledge
-from app.schemas.knowledge_common_pin import KnowledgeCommonPinResponse
 from typing import List
-from app.common.utils import next_order_index, is_duplicate_entry
 from sqlalchemy.exc import IntegrityError
-from app.services.permission_service import PermissionService
+from sqlalchemy.orm import Session
+from app.common.enums import CommonPinTargetType
+from app.common.utils import is_duplicate_entry, next_order_index
+from app.models.knowledge import Knowledge
+from app.models.common_pin import CommonPin
 from app.schemas.knowledge import KnowledgeResponse
+from app.schemas.knowledge_common_pin import KnowledgeCommonPinResponse
+from app.services.permission_service import PermissionService
 
 
 class KnowledgeCommonPinService:
+    TARGET_TYPE = CommonPinTargetType.KNOWLEDGE.value
+
     def __init__(self, db: Session):
         self.db = db
         self.permission_service = PermissionService(db)
@@ -17,7 +20,7 @@ class KnowledgeCommonPinService:
     def _build_response(
         self,
         *,
-        pin: KnowledgeCommonPin,
+        pin: CommonPin,
         knowledge: Knowledge,
         ability_map: dict[str, dict],
     ) -> KnowledgeCommonPinResponse:
@@ -27,7 +30,7 @@ class KnowledgeCommonPinService:
         )
         return KnowledgeCommonPinResponse(
             id=pin.id,
-            knowledge_id=pin.knowledge_id,
+            knowledge_id=pin.target_id,
             user_id=pin.user_id,
             order_index=pin.order_index,
             created_at=pin.created_at,
@@ -37,13 +40,14 @@ class KnowledgeCommonPinService:
 
     def get_by_knowledge_id_and_user_id(
         self, knowledge_id: str, user_id: int
-    ) -> KnowledgeCommonPin:
+    ) -> CommonPin | None:
         """获取一条常用知识库记录"""
         return (
-            self.db.query(KnowledgeCommonPin)
+            self.db.query(CommonPin)
             .filter(
-                KnowledgeCommonPin.knowledge_id == knowledge_id,
-                KnowledgeCommonPin.user_id == user_id,
+                CommonPin.target_type == self.TARGET_TYPE,
+                CommonPin.target_id == knowledge_id,
+                CommonPin.user_id == user_id,
             )
             .first()
         )
@@ -69,10 +73,14 @@ class KnowledgeCommonPinService:
                 ability_map=ability_map,
             )
 
-        new_record = KnowledgeCommonPin(
-            knowledge_id=knowledge_id,
+        new_record = CommonPin(
+            target_type=self.TARGET_TYPE,
+            target_id=knowledge_id,
             order_index=next_order_index(
-                self.db, KnowledgeCommonPin, user_id=creator_id
+                self.db,
+                CommonPin,
+                user_id=creator_id,
+                target_type=self.TARGET_TYPE,
             ),
             user_id=creator_id,
         )
@@ -113,14 +121,15 @@ class KnowledgeCommonPinService:
     ) -> List[KnowledgeCommonPinResponse]:
         """获取用户常用知识库记录列表（含知识库信息）"""
         pins = (
-            self.db.query(KnowledgeCommonPin)
-            .join(Knowledge, KnowledgeCommonPin.knowledge_id == Knowledge.id)
+            self.db.query(CommonPin)
+            .join(Knowledge, CommonPin.target_id == Knowledge.id)
             .filter(
-                KnowledgeCommonPin.user_id == user_id,
+                CommonPin.target_type == self.TARGET_TYPE,
+                CommonPin.user_id == user_id,
                 Knowledge.space_id == space_id,
                 Knowledge.deleted_at.is_(None),
             )
-            .order_by(KnowledgeCommonPin.order_index.asc())
+            .order_by(CommonPin.order_index.asc())
             .all()
         )
         if not pins:
@@ -128,7 +137,7 @@ class KnowledgeCommonPinService:
         readable_knowledge_by_id = {
             knowledge.id: knowledge
             for knowledge in self.permission_service.list_readable_knowledges_by_ids(
-                user_id=user_id, knowledge_ids=[pin.knowledge_id for pin in pins]
+                user_id=user_id, knowledge_ids=[pin.target_id for pin in pins]
             )
         }
         ability_map = (
@@ -142,11 +151,11 @@ class KnowledgeCommonPinService:
         return [
             self._build_response(
                 pin=pin,
-                knowledge=readable_knowledge_by_id[pin.knowledge_id],
+                knowledge=readable_knowledge_by_id[pin.target_id],
                 ability_map=ability_map,
             )
             for pin in pins
-            if pin.knowledge_id in readable_knowledge_by_id
+            if pin.target_id in readable_knowledge_by_id
         ]
 
     def change_order_index(
@@ -160,22 +169,22 @@ class KnowledgeCommonPinService:
         if old_index == order_index:
             return True
         if old_index < order_index:
-            # 后移，后续范围内的记录，order_index减1
-            self.db.query(KnowledgeCommonPin).filter(
-                KnowledgeCommonPin.user_id == user_id,
-                KnowledgeCommonPin.order_index > old_index,
-                KnowledgeCommonPin.order_index <= order_index,
+            self.db.query(CommonPin).filter(
+                CommonPin.target_type == self.TARGET_TYPE,
+                CommonPin.user_id == user_id,
+                CommonPin.order_index > old_index,
+                CommonPin.order_index <= order_index,
             ).update(
-                {KnowledgeCommonPin.order_index: KnowledgeCommonPin.order_index - 1}
+                {CommonPin.order_index: CommonPin.order_index - 1}
             )
         else:
-            # 前移，后续范围内的记录，order_index加1
-            self.db.query(KnowledgeCommonPin).filter(
-                KnowledgeCommonPin.user_id == user_id,
-                KnowledgeCommonPin.order_index < old_index,
-                KnowledgeCommonPin.order_index >= order_index,
+            self.db.query(CommonPin).filter(
+                CommonPin.target_type == self.TARGET_TYPE,
+                CommonPin.user_id == user_id,
+                CommonPin.order_index < old_index,
+                CommonPin.order_index >= order_index,
             ).update(
-                {KnowledgeCommonPin.order_index: KnowledgeCommonPin.order_index + 1}
+                {CommonPin.order_index: CommonPin.order_index + 1}
             )
         move_record.order_index = order_index
         self.db.commit()

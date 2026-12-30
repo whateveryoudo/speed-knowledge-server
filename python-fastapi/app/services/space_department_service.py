@@ -1,6 +1,8 @@
+from app.common.enums import SpaceMemberRole
 from app.schemas.space_department import SpaceDepartmentTreeItem
 from sqlalchemy.orm.session import Session
-from app.models.space_department import SpaceDepartment
+from app.models.space_department import SpaceDepartment, SpaceDepartmentMember
+from app.models.space_member import SpaceMember
 from sqlalchemy.orm import aliased
 from sqlalchemy import exists, select
 from app.schemas.space_department import SpaceDepartmentCreate, SpaceDepartmentUpdate
@@ -49,6 +51,32 @@ class SpaceDepartmentService:
                 node_map[d.parent_id].children.append(node)
             else:
                 tree.append(node)
+
+        # Populate active non-external member counts (including descendants)
+        direct_rows = (
+            self.db.query(SpaceDepartmentMember.department_id, SpaceMember.id)
+            .join(SpaceMember, SpaceMember.id == SpaceDepartmentMember.space_member_id)
+            .filter(
+                SpaceMember.space_id == space_id,
+                SpaceMember.deleted_at.is_(None),
+                SpaceMember.role != SpaceMemberRole.EXTERNAL,
+            )
+            .all()
+        )
+        direct_members_by_dept: dict[str, set[str]] = {}
+        for dept_id, member_id in direct_rows:
+            direct_members_by_dept.setdefault(dept_id, set()).add(member_id)
+
+        def collect_subtree_members(node: SpaceDepartmentTreeItem) -> set[str]:
+            member_ids = set(direct_members_by_dept.get(node.id, set()))
+            for child in node.children:
+                member_ids.update(collect_subtree_members(child))
+            node.member_count = len(member_ids)
+            return member_ids
+
+        for root in tree:
+            collect_subtree_members(root)
+
         return tree
 
     def get_lazy_tree_departments(

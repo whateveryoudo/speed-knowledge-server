@@ -1,4 +1,4 @@
-from .space import SpaceType, SpaceMemberRole
+from .space import SpaceType, SpaceMemberRole, SpaceAbility
 from .team import TeamVisibility, TeamMemberRole
 from .common import AIAction, AIActionPromptDict, BaseSortOrder
 from .knowledge import (
@@ -33,7 +33,7 @@ from .resource_grant import (
     GrantSource,
 )
 from .approval import ApprovalStatus
-from .permission import PermissionScopeType
+from .permission import PermissionScopeType, AbilityKey, CommonPinTargetType
 from .collect import CollectTargetType
 from .collaborator import (
     CollaboratorRole,
@@ -45,6 +45,7 @@ from .collaborator import (
 __all__ = [
     "SpaceType",
     "SpaceMemberRole",
+    "SpaceAbility",
     "TeamVisibility",
     "TeamMemberRole",
     "AIAction",
@@ -84,6 +85,8 @@ __all__ = [
     "PrincipalType",
     "PrincipalRole",
     "PermissionScopeType",
+    "CommonPinTargetType",
+    "AbilityKey",
     "CollectTargetType",
     "CollaboratorRole",
     "collaborator_role_name",
@@ -93,4 +96,5 @@ __all__ = [
     "SearchContextType",
     "SearchVisibilityType",
     "MemberInviteStatus",
+
 ]

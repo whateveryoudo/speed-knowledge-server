@@ -1,6 +1,6 @@
 """依赖注入"""
 
-from app.common.enums import SpaceMemberRole
+from app.common.enums import SpaceMemberRole, TeamMemberRole
 from collections.abc import Sequence
 from fastapi import Depends, HTTPException, status, Query, Request, Header
 from typing import Generator, Union, Optional
@@ -336,3 +336,29 @@ def idempency_interceptor_key(
     except Exception as e:
         redis_client.delete(router_key)
         raise e
+
+
+class RequireTeamMember:
+    """校验当前用户是否为路径 identifier 对应团队的成员（可选校验角色）"""
+
+    def __init__(self, allow_roles: Sequence[TeamMemberRole] | None = None):
+        self.allow_roles = allow_roles
+
+    def __call__(
+        self,
+        identifier: str,
+        space: Space = Depends(get_current_space),
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> Team:
+        team, _ = TeamService(db).assert_team_member(
+            space_id=space.id,
+            identifier=identifier,
+            user_id=user.id,
+            allow_roles=self.allow_roles,
+        )
+        return team
+
+
+get_current_team = RequireTeamMember()
+require_team_admin = RequireTeamMember([TeamMemberRole.OWNER, TeamMemberRole.ADMIN])

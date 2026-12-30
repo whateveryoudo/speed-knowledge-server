@@ -12,7 +12,7 @@ class SpaceMemberQuery(BasePaginationQuery):
     keyword: str | None = Field(None, description="关键字")
     department_id: str | None = Field(None, description="部门ID")
     is_direct: bool = Field(default=False, description="是否只显示直属部门成员")
-
+    roles: list[SpaceMemberRole] | None = Field(None, description="按照角色过滤")
 
 class SpaceMemberBatchDelete(BaseModel):
     member_ids: list[str] = Field(..., description="成员ID列表")

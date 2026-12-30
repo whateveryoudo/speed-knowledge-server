@@ -1,21 +1,49 @@
+from fastapi import HTTPException, status
 from typing import List, Union
 from sqlalchemy.orm import Session
 from app.models.document import Document
+from app.models.space import Space
+from app.models.knowledge import Knowledge
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from app.common.enums import (
     ResourceRole,
     KnowledgeAbility,
     DocumentAbility,
     PermissionScopeType,
+    AbilityKey,
+    SpaceAbility,
+    SpaceMemberRole,
 )
 from app.schemas.permission_ability import (
     PermissionAbilityCreateByRole,
 )
+from app.repositories.permission_group_repository import PermissionGroupRepository
 from app.models.permission_ability import PermissionAbility
+from uuid import uuid4
 
 
 class PermissionAbilityService:
     """权限能力服务"""
 
+    # 空间角色能力映射
+    __default_space_abilities_dict = {
+        SpaceMemberRole.OWNER: {
+            SpaceAbility.CREATE_TEAM: True,
+            SpaceAbility.INVITE_EXTERNAL_VIA_LINK: True,
+        },
+        SpaceMemberRole.ADMIN: {
+            SpaceAbility.CREATE_TEAM: True,
+            SpaceAbility.INVITE_EXTERNAL_VIA_LINK: True,
+        },
+        SpaceMemberRole.MEMBER: {
+            SpaceAbility.CREATE_TEAM: True,
+            SpaceAbility.INVITE_EXTERNAL_VIA_LINK: False,
+        },
+        SpaceMemberRole.EXTERNAL: {
+            SpaceAbility.CREATE_TEAM: False,
+            SpaceAbility.INVITE_EXTERNAL_VIA_LINK: False,
+        },
+    }
     # 角色权限能力映射(知识库本身能力)
     __default_knowledge_abilities_dict = {
         ResourceRole.ADMIN: {
@@ -99,8 +127,110 @@ class PermissionAbilityService:
         },
     }
 
+    CONFIGURABLE_KNOWLEDGE_EDIT_ABILITIES = {
+        KnowledgeAbility.MODIFY_BOOK_PERMISSION,
+        KnowledgeAbility.MODIFY_BOOK_SETTING,
+        KnowledgeAbility.EXPORT_BOOK,
+        KnowledgeAbility.SHARE_BOOK,
+        DocumentAbility.DOC_SHARE,
+        DocumentAbility.DOC_EXPORT,
+    }
+    CONFIGURABLE_SPACE_MEMBER_ABILITIES = {
+        SpaceAbility.CREATE_TEAM,
+        SpaceAbility.INVITE_EXTERNAL_VIA_LINK,
+    }
+
     def __init__(self, db: Session):
         self.db = db
+        self.permission_group_repo = PermissionGroupRepository(db)
+
+    @classmethod
+    def get_default_abilities(
+        cls, *, scope_type: PermissionScopeType, role_key: ResourceRole
+    ) -> dict:
+        """获取基准权限字典（返回拷贝）"""
+        if scope_type == PermissionScopeType.KNOWLEDGE:
+            # 知识库需要合并知识库和文档的权限能力
+            return {
+                **cls.__default_knowledge_abilities_dict.get(role_key, {}),
+                **cls.__knowledge_document_abilities_dict.get(role_key, {}),
+            }
+
+        if scope_type == PermissionScopeType.DOCUMENT:
+            if role_key not in (ResourceRole.EDIT, ResourceRole.READ):
+                return {}
+            return dict(cls.__direct_document_abilities_dict.get(role_key, {}))
+        if scope_type == PermissionScopeType.SPACE:
+            return dict(cls.__default_space_abilities_dict.get(role_key, {}))
+        return {}
+
+    def _upsert_group_abilities(
+        self,
+        *,
+        scope_type: PermissionScopeType,
+        scope_id: str,
+        role_key: str,
+        group_name: str,
+        updates: dict[AbilityKey, bool],
+        configurable_abilities: set,
+    ) -> None:
+        """校验能力白名单 + 懒创建权限组+ 并发安全批量upsert"""
+        invalid_keys = set(updates) - configurable_abilities
+        if invalid_keys:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"存在不可配置的权限项：{[k.value for k in invalid_keys]}",
+            )
+        if not updates:
+            return
+        group = self.permission_group_repo.get_or_create_by_scope_role(
+            scope_type=scope_type, scope_id=scope_id, role_key=role_key, name=group_name
+        )
+        rows = [
+            {
+                "id": str(uuid4()),
+                "permission_group_id": group.id,
+                "ability_key": ability_key.value,
+                "enabled": enabled,
+            }
+            for ability_key, enabled in updates.items()
+        ]
+        stmt = mysql_insert(PermissionAbility).values(rows)
+        stmt = stmt.on_duplicate_key_update(enabled=stmt.inserted.enabled)
+        self.db.execute(stmt)
+        self.db.flush()
+
+    def update_knowledge_edit_abilities(
+        self,
+        *,
+        knowledge: Knowledge,
+        updates: dict[Union[KnowledgeAbility, DocumentAbility], bool],
+    ) -> None:
+        """更新知识库edit角色的可配置能力"""
+        self._upsert_group_abilities(
+            scope_type=PermissionScopeType.KNOWLEDGE,
+            scope_id=str(knowledge.id),
+            role_key=ResourceRole.EDIT.value,
+            group_name=f"{knowledge.name}({knowledge.slug})-可编辑",
+            updates=updates,
+            configurable_abilities=self.CONFIGURABLE_KNOWLEDGE_EDIT_ABILITIES,
+        )
+
+    def update_space_member_abilities(
+        self,
+        *,
+        space: Space,
+        updates: dict[SpaceAbility, bool],
+    ) -> None:
+        """更新空间成员角色的可配置能力"""
+        self._upsert_group_abilities(
+            scope_type=PermissionScopeType.SPACE,
+            scope_id=space.id,
+            role_key=SpaceMemberRole.MEMBER.value,
+            group_name=f"{space.name}-成员",
+            updates=updates,
+            configurable_abilities=self.CONFIGURABLE_SPACE_MEMBER_ABILITIES,
+        )
 
     @classmethod
     def get_guest_readonly_abilities(cls) -> dict:
@@ -112,6 +242,7 @@ class PermissionAbilityService:
             DocumentAbility.DOC_COMMENT: False,
         }
 
+
     def create_permission_abilities_by_role(
         self, permission_ability_in: PermissionAbilityCreateByRole
     ) -> None:
@@ -120,9 +251,7 @@ class PermissionAbilityService:
         try:
             role_key = ResourceRole(permission_ability_in.role_key)
         except ValueError as e:
-            raise ValueError(
-                f"不支持的角色标识: {permission_ability_in.role_key}"
-            ) from e
+            raise ValueError(f"不支持的角色标识: {permission_ability_in.role_key}") from e
         if scope_type == PermissionScopeType.KNOWLEDGE:
             # 知识库需要合并知识库和文档的权限能力
             permission_abilities = {
@@ -148,7 +277,7 @@ class PermissionAbilityService:
     def add_permission_ability_by_permission_group_id(
         self,
         permission_group_id: str,
-        ability_key: Union[KnowledgeAbility, DocumentAbility],
+        ability_key: AbilityKey,
         enabled: bool,
     ) -> None:
         """通过权限组id,添加权限能力"""

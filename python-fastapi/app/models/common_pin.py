@@ -1,18 +1,20 @@
-from typing import Optional
 from datetime import datetime
 import uuid
-from sqlalchemy import Integer, String, ForeignKey, DateTime, func, UniqueConstraint
+from sqlalchemy import Integer, String, ForeignKey, DateTime, func, UniqueConstraint, Index
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from app.db.base import Base
 
 
-class KnowledgeCommonPin(Base):
-    """常用知识库pin表"""
+class CommonPin(Base):
+    """常用 Pin 表（多态：支持知识库 / 团队）"""
 
-    __tablename__ = "knowledge_common_pin"
+    __tablename__ = "common_pin"
 
     __table_args__ = (
-        UniqueConstraint("user_id", "knowledge_id", name="uix_user_knowledge"),
+        UniqueConstraint(
+            "user_id", "target_type", "target_id", name="uq_common_pin_user_target"
+        ),
+        Index("ix_common_pin_target", "target_type", "target_id"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -22,8 +24,17 @@ class KnowledgeCommonPin(Base):
         index=True,
         comment="主键",
     )
-    knowledge_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("knowledge_base.id"), index=True, nullable=False, comment="知识库ID"
+    target_type: Mapped[str] = mapped_column(
+        String(20),
+        index=True,
+        nullable=False,
+        comment="目标类型: knowledge/team",
+    )
+    target_id: Mapped[str] = mapped_column(
+        String(36),
+        index=True,
+        nullable=False,
+        comment="目标ID",
     )
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("user.id"), index=True, nullable=False, comment="用户ID"
@@ -38,5 +49,4 @@ class KnowledgeCommonPin(Base):
         DateTime, default=func.now(), onupdate=func.now(), nullable=True, comment="更新时间"
     )
 
-    user = relationship("User", back_populates="knowledge_common_pins")
-    knowledge = relationship("Knowledge", back_populates="knowledge_common_pins")
+    user = relationship("User", back_populates="common_pins")

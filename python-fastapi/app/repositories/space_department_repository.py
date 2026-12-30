@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from app.models.space_department import SpaceDepartment
+from app.models import SpaceMember
 from typing import Optional
 from sqlalchemy.orm import aliased, Session
 from app.models.space_department import SpaceDepartmentMember
@@ -57,6 +58,39 @@ class SpaceDepartmentRepository:
                 SpaceDepartment.parent_id.is_(None),
             )
             .first()
+        )
+
+    def list_dept_rows_by_user_ids(
+        self, *, space_id: str, user_ids: list[int]
+    ) -> list[tuple[int, str, str]]:
+        """
+        根据用户ID列表，查询用户的部门行数据
+        :param space_id: 空间ID
+        :param user_ids: 用户ID列表
+        :return: 部门行数据列表，格式为 (user_id, dept_id, dept_name)
+        """
+        if not user_ids:
+            return []
+        return (
+            self.db.query(
+                SpaceMember.user_id,
+                SpaceDepartment.id,
+                SpaceDepartment.name,
+            )
+            .join(
+                SpaceDepartmentMember,
+                SpaceDepartmentMember.space_member_id == SpaceMember.id,
+            )
+            .join(
+                SpaceDepartment,
+                SpaceDepartment.id == SpaceDepartmentMember.department_id,
+            )
+            .filter(
+                SpaceMember.space_id == space_id,
+                SpaceMember.deleted_at.is_(None),
+                SpaceMember.user_id.in_(user_ids),
+            )
+            .all()
         )
 
     def get_all_by_space(self, *, space_id: str) -> Sequence[SpaceDepartment]:
@@ -165,12 +199,10 @@ class SpaceDepartmentRepository:
         """批量删除部门"""
         if not dept_ids:
             return
-        self.db.query(SpaceDepartment).filter(
-            SpaceDepartment.id.in_(dept_ids)
-        ).delete(synchronize_session=False)
+        self.db.query(SpaceDepartment).filter(SpaceDepartment.id.in_(dept_ids)).delete(
+            synchronize_session=False
+        )
 
     def delete(self, dept: SpaceDepartment):
         """删除实体"""
         self.db.delete(dept)
-
-

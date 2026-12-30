@@ -23,7 +23,7 @@ from .vector_sync import VectorSync
 from .chat_session import ChatSession
 from .chat_message import ChatMessage
 from .notification import Notification
-from .knowledge_common_pin import KnowledgeCommonPin
+from .common_pin import CommonPin
 from .knowledge_group_relation import KnowledgeGroupRelation
 from .resource_access_setting import ResourceAccessSetting
 from .resource_grant import ResourceGrant
@@ -58,7 +58,7 @@ __all__ = [
     "ChatSession",
     "ChatMessage",
     "Notification",
-    "KnowledgeCommonPin",
+    "CommonPin",
     "KnowledgeGroupRelation",
     "ResourceAccessSetting",
     "ResourceGrant",

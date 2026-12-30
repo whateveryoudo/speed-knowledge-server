@@ -153,6 +153,3 @@ class Knowledge(SoftDeleteMixin, Base):
     collaborators = relationship(
         "Collaborator", back_populates="knowledge", cascade="all, delete"
     )
-    knowledge_common_pins = relationship(
-        "KnowledgeCommonPin", back_populates="knowledge", cascade="all, delete"
-    )

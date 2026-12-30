@@ -44,7 +44,8 @@ from app.common.utils import is_duplicate_entry, is_slug_duplicate
 from app.services.knowledge_group_relation_service import KnowledgeGroupRelationService
 from app.schemas.knowledge_group_relation import KnowledgeGroupRelationCreate
 from app.services.knowledge_common_pin_service import KnowledgeCommonPinService
-from app.models.knowledge_common_pin import KnowledgeCommonPin
+from app.common.enums import CommonPinTargetType
+from app.models.common_pin import CommonPin
 from app.common.enums import KnowledgeAbility, DocumentAbility
 from app.services.document_service import DocumentService
 from typing import Union
@@ -247,22 +248,22 @@ class KnowledgeService(BaseService[Knowledge]):
                         ),
                         commit=False,
                     )
-                # 创建默认权限组(追加3个角色权限,这里选取3个类别，NONE不追加)
-                for role in (
-                    ResourceRole.READ,
-                    ResourceRole.EDIT,
-                    ResourceRole.ADMIN,
-                ):
-                    permission_group_service = PermissionGroupService(self.db)
-                    permission_group_service.create_permission_group(
-                        # 权限组名称: 知识库名称(知识库短链)-角色名称
-                        PermissionGroupCreate(
-                            name=f"{knowledge.name}({knowledge.slug})-{resource_role_name[role.value]}",
-                            role_key=role.value,
-                            scope_type=PermissionScopeType.KNOWLEDGE,
-                            scope_id=knowledge.id,
-                        )
-                    )
+                # 创建默认权限组(追加3个角色权限,这里选取3个类别，NONE不追加),feat:2026-12-21,调整权限策略动态兜底，不会全部存入数据库
+                # for role in (
+                #     ResourceRole.READ,
+                #     ResourceRole.EDIT,
+                #     ResourceRole.ADMIN,
+                # ):
+                #     permission_group_service = PermissionGroupService(self.db)
+                #     permission_group_service.create_permission_group(
+                #         # 权限组名称: 知识库名称(知识库短链)-角色名称
+                #         PermissionGroupCreate(
+                #             name=f"{knowledge.name}({knowledge.slug})-{resource_role_name[role.value]}",
+                #             role_key=role.value,
+                #             scope_type=PermissionScopeType.KNOWLEDGE,
+                #             scope_id=knowledge.id,
+                #         )
+                #     )
                 # 默认添加为常用知识库
                 common_pin_service = KnowledgeCommonPinService(self.db)
                 common_pin_service.create(
@@ -551,10 +552,11 @@ class KnowledgeService(BaseService[Knowledge]):
         if knowledge_ids:
             pinned_ids = {
                 r[0]
-                for r in self.db.query(KnowledgeCommonPin.knowledge_id)
+                for r in self.db.query(CommonPin.target_id)
                 .filter(
-                    KnowledgeCommonPin.user_id == user_id,
-                    KnowledgeCommonPin.knowledge_id.in_(knowledge_ids),
+                    CommonPin.user_id == user_id,
+                    CommonPin.target_type == CommonPinTargetType.KNOWLEDGE.value,
+                    CommonPin.target_id.in_(knowledge_ids),
                 )
                 .all()
             }
@@ -598,10 +600,11 @@ class KnowledgeService(BaseService[Knowledge]):
         if knowledge_ids:
             pinned_ids = {
                 r[0]
-                for r in self.db.query(KnowledgeCommonPin.knowledge_id)
+                for r in self.db.query(CommonPin.target_id)
                 .filter(
-                    KnowledgeCommonPin.user_id == user_id,
-                    KnowledgeCommonPin.knowledge_id.in_(knowledge_ids),
+                    CommonPin.user_id == user_id,
+                    CommonPin.target_type == CommonPinTargetType.KNOWLEDGE.value,
+                    CommonPin.target_id.in_(knowledge_ids),
                 )
                 .all()
             }

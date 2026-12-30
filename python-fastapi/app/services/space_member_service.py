@@ -101,6 +101,7 @@ class SpaceMemberService:
             tab=query_in.tab,
             department_ids=target_dept_ids,
             keyword=query_in.keyword,
+            roles=query_in.roles
         )
         total = query.count()
         rows = query.offset(query_in.skip).limit(query_in.limit).all()
@@ -310,7 +311,7 @@ class SpaceMemberService:
         self, *, space_id: str, member_id: str, department_ids: list[str]
     ):
         """人员部门调整"""
-        member = self.repo.get_active_by_id(member_id)
+        member = self.repo.get_active_by_id(member_id=member_id)
         if not member or member.space_id != space_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="成员不存在")
 
@@ -326,7 +327,7 @@ class SpaceMemberService:
         return True
 
     def update_role(self, *, space_id: str, member_id: str, new_role: SpaceMemberRole):
-        member = self.repo.get_active_by_id(member_id)
+        member = self.repo.get_active_by_id(member_id=member_id)
         if not member or member.space_id != space_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="成员不存在")
         if new_role == SpaceMemberRole.OWNER:

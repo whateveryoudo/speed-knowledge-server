@@ -3,6 +3,7 @@ from app.models.team_member import TeamMember
 from app.models.knowledge import Knowledge
 from app.schemas.team import TeamCreate, TeamUpdate
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from fastapi import HTTPException, status
 from app.services.base_service import BaseService
 import secrets
@@ -10,9 +11,11 @@ import string
 from app.services.team_member_service import TeamMemberService
 from app.schemas.team_member import TeamMemberCreate
 from app.schemas.team import TeamListItemResponse, TeamResponse, TeamDetailResponse
-from app.common.enums import TeamMemberRole
+from app.common.enums import CommonPinTargetType, TeamMemberRole
+from app.models.common_pin import CommonPin
+from app.services.team_common_pin_service import TeamCommonPinService
 
-from sqlalchemy import func
+from typing import Sequence
 
 alphabet = string.ascii_letters + string.digits
 
@@ -32,9 +35,15 @@ class TeamService(BaseService):
     def get_team(self, team_id: str):
         return self.get_active_query().filter(Team.id == team_id).first()
 
-    def get_team_by_identifier(
-        self, *, identifier: str, space_id: str, user_id: int
-    ) -> TeamDetailResponse:
+    def assert_team_member(
+        self,
+        *,
+        space_id: str,
+        identifier: str,
+        user_id: int,
+        allow_roles: Sequence[TeamMemberRole] | TeamMemberRole | None = None,
+    ) -> tuple[Team, TeamMember]:
+        """校验团队存在及当前用户成员/角色权限"""
         team = (
             self.get_active_query()
             .filter(
@@ -46,15 +55,17 @@ class TeamService(BaseService):
         if team is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="团队不存在")
 
-        member = (
-            self.db.query(TeamMember.role)
-            .filter(TeamMember.team_id == team.id, TeamMember.user_id == user_id)
-            .first()
+        member = TeamMemberService(self.db).ensure_member_role(
+            team_id=team.id, user_id=user_id, allow_roles=allow_roles
         )
-        if member is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="你不是该团队的成员"
-            )
+        return team, member
+
+    def get_team_by_identifier(
+        self, *, identifier: str, space_id: str, user_id: int
+    ) -> TeamDetailResponse:
+        team, member = self.assert_team_member(
+            space_id=space_id, identifier=identifier, user_id=user_id
+        )
         member_count = (
             self.db.query(TeamMember).filter(TeamMember.team_id == team.id).count()
         )
@@ -108,6 +119,13 @@ class TeamService(BaseService):
             display_config=DEFAULT_DISPLAY_CONFIG.model_dump(),
         )
         self.db.add(default_team_group)
+        # 创建团队后默认添加到常用团队
+        TeamCommonPinService(self.db).create(
+            team_id=team_row.id,
+            user_id=owner_id,
+            space_id=team_row.space_id,
+            commit=False,
+        )
         self.db.commit()
         self.db.refresh(team_row)
         return team_row
@@ -177,6 +195,16 @@ class TeamService(BaseService):
             .group_by(Knowledge.team_id)
             .all()
         )
+        pinned_team_ids = {
+            r[0]
+            for r in self.db.query(CommonPin.target_id)
+            .filter(
+                CommonPin.user_id == user_id,
+                CommonPin.target_type == CommonPinTargetType.TEAM.value,
+                CommonPin.target_id.in_(team_ids),
+            )
+            .all()
+        }
 
         result = []
         for team, role in rows:
@@ -188,6 +216,7 @@ class TeamService(BaseService):
                     member_count=member_counts.get(team.id, 0),
                     knowledge_count=knowledge_counts.get(team.id, 0),
                     is_joined=True,
+                    is_pinned=team.id in pinned_team_ids,
                 )
             )
         return result

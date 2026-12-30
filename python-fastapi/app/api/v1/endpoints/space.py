@@ -1,15 +1,18 @@
+from app.services.org_permission_service import OrgPermissionService
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from app.services.space_service import SpaceService
 from app.services.knowledge_group_service import KnowledgeGroupService
 from app.schemas.knowledge_group import KnowledgeGroupResponse, KnowledgeGroupCreate
-from app.schemas.space import SpaceCreate, SpaceUpdate, SpaceResponse
+from app.schemas.space import SpaceCreate, SpaceUpdate, SpaceResponse, SpaceMemberPermissionSettings, SpaceMemberPermissionSettingsUpdate
 
 from app.core.deps import get_db, get_current_user, get_space_by_host, get_current_space
 from app.services.space_member_service import SpaceMemberService
+from app.services.permission_ability_service import PermissionAbilityService
+from app.services.permission_service import PermissionService
 from app.models.user import User
 from app.models.space import Space
-from app.common.enums import SpaceType, KnowledgeScopeType, SpaceMemberRole
+from app.common.enums import SpaceType, KnowledgeScopeType, SpaceMemberRole, OrgType, SpaceAbility
 from typing import Optional
 
 router = APIRouter()
@@ -126,3 +129,45 @@ def create_space_group(
         ),
         user.id,
     )
+
+@router.get("/current/permission-settings", response_model=SpaceMemberPermissionSettings)
+def get_space_permission_settings(
+    space:Space = Depends(get_current_space),
+    db:Session = Depends(get_db),
+    current_user:User = Depends(get_current_user),
+):
+    """获取当前空间的成员权限设置"""
+    OrgPermissionService(db).ensure_org_admin(
+        org_type=OrgType.SPACE,org_id=space.id,user_id=current_user.id
+    )
+    abilities = PermissionService(db).get_space_role_abilities(
+        space_id=space.id,
+        role=SpaceMemberRole.MEMBER
+    )
+    return SpaceMemberPermissionSettings(
+        allow_external_invite_via_link=abilities.get(SpaceAbility.INVITE_EXTERNAL_VIA_LINK, False),
+        allow_member_create_team=abilities.get(SpaceAbility.CREATE_TEAM, True),
+    )
+
+@router.patch("/current/permission-settings", response_model=Optional[bool])
+def update_space_permission_settings(
+    payload: SpaceMemberPermissionSettingsUpdate,
+    space:Space = Depends(get_current_space),
+    db:Session = Depends(get_db),
+    current_user:User = Depends(get_current_user),
+):
+    """更新当前空间的成员权限设置"""
+    OrgPermissionService(db).ensure_org_admin(
+        org_type=OrgType.SPACE,org_id=space.id,user_id=current_user.id
+    )
+    updates:dict[SpaceAbility, bool] = {}
+    if payload.allow_external_invite_via_link is not None:
+        updates[SpaceAbility.INVITE_EXTERNAL_VIA_LINK] = payload.allow_external_invite_via_link
+    if payload.allow_member_create_team is not None:
+        updates[SpaceAbility.CREATE_TEAM] = payload.allow_member_create_team
+    PermissionAbilityService(db).update_space_member_abilities(
+        space=space,
+        updates=updates
+    )
+    db.commit()        
+    return True     

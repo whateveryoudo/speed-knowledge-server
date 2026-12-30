@@ -109,20 +109,20 @@ class DocumentService(BaseService[Document]):
         self.db.flush()
         # 文档创建者不产生永久授权，权限由知识库继承或文档直接授权决定
         # 创建默认权限组(追加2个角色权限)
-        for role in (
-            ResourceRole.EDIT,
-            ResourceRole.READ,
-        ):
-            permission_group_service = PermissionGroupService(self.db)
-            permission_group_service.create_permission_group(
-                # 权限组名称: 文档名称(文档短链)-角色名称
-                PermissionGroupCreate(
-                    name=f"{document.name}({document.slug})-{resource_role_name[role.value]}",
-                    role_key=role.value,
-                    scope_type=PermissionScopeType.DOCUMENT,
-                    scope_id=document.id,
-                )
-            )
+        # for role in (
+        #     ResourceRole.EDIT,
+        #     ResourceRole.READ,
+        # ):
+        #     permission_group_service = PermissionGroupService(self.db)
+        #     permission_group_service.create_permission_group(
+        #         # 权限组名称: 文档名称(文档短链)-角色名称
+        #         PermissionGroupCreate(
+        #             name=f"{document.name}({document.slug})-{resource_role_name[role.value]}",
+        #             role_key=role.value,
+        #             scope_type=PermissionScopeType.DOCUMENT,
+        #             scope_id=document.id,
+        #         )
+        #     )
         # 调用节点更新
         document_node_service = DocumentNodeService(self.db)
         document_node = document_node_service.create_document_node(

@@ -121,3 +121,5 @@ def operate_member_departments(
     return SpaceMemberService(db).adjust_departments(
         space_id=space.id, member_id=member_id, department_ids=data.department_ids
     )
+
+

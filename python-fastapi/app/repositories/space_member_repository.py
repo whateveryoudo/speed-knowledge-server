@@ -39,13 +39,17 @@ class SpaceMemberRepository(SoftDeleteRepository[SpaceMember]):
         space_id: str,
         tab: str,
         department_ids: list[str] | None = None,
+        roles: list[SpaceMemberRole] | None = None,
         keyword: str | None = None,
     ) -> Query:
         if tab == "resigned":
             query = self.deleted_query().filter(SpaceMember.space_id == space_id)
         else:
             query = self.active_query().filter(SpaceMember.space_id == space_id)
-            if tab == "external":
+            if roles:
+                # 支持角色筛选
+                query = query.filter(SpaceMember.role.in_(roles))
+            elif tab == "external":
                 query = query.filter(SpaceMember.role == SpaceMemberRole.EXTERNAL)
             else:
                 query = query.filter(SpaceMember.role != SpaceMemberRole.EXTERNAL)
