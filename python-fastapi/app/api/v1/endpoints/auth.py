@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from sqlalchemy.orm import Session
 import random
 import string
@@ -9,11 +9,23 @@ import base64
 from app.common.simpleImageCaptcha import SimpleImageCaptcha
 from fastapi.responses import StreamingResponse
 from app.core.redis_client import get_redis
-from app.schemas.user import Token, CaptchaResponse, LoginErrorResponse
-from app.core.deps import get_db, assert_org_space_member
+from app.schemas.user import (
+    LoginResponse,
+    WsTicketResponse,
+    UserBrief,
+    CaptchaResponse,
+    LoginErrorResponse,
+    OAuth2PasswordRequestFormWithCaptcha,
+    SendEmailCodeResponse,
+    SendEmailCodeRequest,
+)
+from app.core.deps import get_db, get_current_user
+from app.models.user import User
 from app.services.user_service import UserService
 from app.core.security import (
-    create_access_token,
+    create_session,
+    create_ticket,
+    revoke_session,
     verify_captcha,
     get_client_ip,
     MinIntervalByIP,
@@ -22,12 +34,7 @@ from app.core.security import (
     record_login_failure,
     clear_login_failure,
 )
-
-from app.schemas.user import (
-    OAuth2PasswordRequestFormWithCaptcha,
-    SendEmailCodeResponse,
-    SendEmailCodeRequest,
-)
+from app.core.csrf import is_secure_cookie, resolve_cookie_domain
 from app.services.email_service import EmailService
 from app.core.config import settings
 from app.common.enums.auth import EmailScene
@@ -37,7 +44,7 @@ router = APIRouter()
 
 @router.post(
     "/login",
-    response_model=Token,
+    response_model=LoginResponse,
     responses={
         400: {
             "model": LoginErrorResponse,
@@ -51,6 +58,7 @@ router = APIRouter()
 )
 async def login(
     request: Request,
+    response: Response,
     _: None = Depends(RateLimitByIP(key_prefix="auth", limit=10, window_seconds=60)),
     form_data: OAuth2PasswordRequestFormWithCaptcha = Depends(),
     db: Session = Depends(get_db),
@@ -99,11 +107,69 @@ async def login(
         )
     # 清除登录失败记录
     clear_login_failure(redis_client, client_ip, user_name)
-    # 新增空间登录（这里不再登录测进行拦截，进入具体页面会403）
-    # assert_org_space_member(db=db, user_id=user.id, host=request.headers.get("Host"))
-    access_token = create_access_token(data={"sub": str(user.id)})
-    print(access_token)
-    return {"access_token": access_token, "token_type": "bearer"}
+    session_id, csrf_token = create_session(redis_client, user.id)
+    max_age = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    cookie_domain = resolve_cookie_domain(request)
+    secure_cookie = is_secure_cookie(request)
+
+    response.set_cookie(
+        key=settings.SESSION_COOKIE_NAME,
+        value=session_id,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        domain=cookie_domain,
+        path="/",
+    )
+    response.set_cookie(
+        key=settings.CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=max_age,
+        httponly=False,
+        samesite="lax",
+        secure=secure_cookie,
+        domain=cookie_domain,
+        path="/",
+    )
+    return LoginResponse(user=UserBrief.model_validate(user))
+
+
+@router.post("/logout")
+async def logout(
+    request: Request,
+    response: Response,
+    redis_client: redis.Redis = Depends(get_redis),
+):
+    """Revoke the current Redis session and clear auth/CSRF cookies."""
+    session_id = request.cookies.get(settings.SESSION_COOKIE_NAME)
+    if session_id:
+        revoke_session(redis_client, session_id)
+
+    cookie_domain = resolve_cookie_domain(request)
+    response.delete_cookie(
+        key=settings.SESSION_COOKIE_NAME, domain=cookie_domain, path="/"
+    )
+    response.delete_cookie(
+        key=settings.CSRF_COOKIE_NAME, domain=cookie_domain, path="/"
+    )
+    return {"message": "已退出登录"}
+
+
+@router.post("/ws-ticket", response_model=WsTicketResponse)
+async def create_ws_ticket(
+    current_user: User = Depends(get_current_user),
+    redis_client: redis.Redis = Depends(get_redis),
+):
+    """Issue a short-lived opaque ticket for WebSocket collaboration authentication."""
+    ttl_seconds = 120
+    ticket = create_ticket(
+        redis_client,
+        "ws",
+        {"user_id": current_user.id},
+        ttl_seconds=ttl_seconds,
+    )
+    return WsTicketResponse(ticket=ticket, expires_in=ttl_seconds)
 
 
 @router.get("/getVerificateCode", response_model=CaptchaResponse)

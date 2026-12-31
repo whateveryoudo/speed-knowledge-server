@@ -32,11 +32,17 @@ class OAuth2PasswordRequestFormWithCaptcha(OAuth2PasswordRequestForm):
         self.verificateCode = verificateCode
 
 
-class Token(BaseModel):
-    """令牌结构"""
+class LoginResponse(BaseModel):
+    """Login response payload."""
 
-    access_token: str
-    token_type: str = "bearer"
+    user: "UserBrief"
+
+
+class WsTicketResponse(BaseModel):
+    """Short-lived WebSocket collaboration ticket."""
+
+    ticket: str
+    expires_in: int
 
 
 # 图形验证码响应结构

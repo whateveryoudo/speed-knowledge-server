@@ -3,9 +3,16 @@
 from fastapi import APIRouter, status, Depends, UploadFile, File, HTTPException, Request
 from sqlalchemy.orm.session import Session
 from fastapi.responses import StreamingResponse
+import redis
 from app.services.attachment_service import AttachmentService
 from app.models.user import User
-from app.core.deps import get_current_user, get_db, get_current_user_from_query
+from app.core.deps import (
+    get_current_user,
+    get_db,
+    get_current_user_from_onlyoffice_ticket,
+)
+from app.core.redis_client import get_redis
+from app.core.security import create_ticket
 from app.schemas.attachment import AttachmentResponse, AttachmentCreate
 from app.services.onlyoffice_service import OnlyofficeService
 from app.core.template import template
@@ -41,7 +48,7 @@ async def upload_attachment(
 @router.get("/preview/{attachment_id}")
 async def get_attachment(
     attachment_id: str,
-    current_user: User = Depends(get_current_user_from_query),
+    current_user: User = Depends(get_current_user_from_onlyoffice_ticket),
     db: Session = Depends(get_db),
 ):
     """获取附件"""
@@ -79,7 +86,7 @@ async def get_attachment_public(
 @router.get("/download/{attachment_id}")
 async def download_attachment(
     attachment_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_from_onlyoffice_ticket),
     db: Session = Depends(get_db),
 ):
     """下载附件"""
@@ -101,14 +108,21 @@ async def download_attachment(
 async def get_onlyoffice_file_preview(
     request: Request,
     attachment_id: str,
-    current_user: User = Depends(get_current_user_from_query),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis),
 ):
     """获取文件预览(onlyoffice版本)"""
     file_info = AttachmentService(db).get(attachment_id)
+    ticket = create_ticket(
+        redis_client,
+        "onlyoffice",
+        {"user_id": current_user.id, "attachment_id": attachment_id},
+        ttl_seconds=900,
+    )
     onlyoffice_service = OnlyofficeService(db)
     config = onlyoffice_service.generate_config(
-        file_info, "view", request.query_params.get("access_token")
+        file_info, "view", ticket
     )
 
     # Starlette 1.x: TemplateResponse(request, name, context)

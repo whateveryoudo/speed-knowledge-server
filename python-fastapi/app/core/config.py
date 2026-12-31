@@ -42,10 +42,18 @@ class Settings(BaseSettings):
     MINIO_SECRET_KEY: str
     MINIO_BUCKET_NAME: str
     MINIO_USE_SSL: bool
-    # jwt
-    SECRET_KEY: str
-    ALGORITHM: str
-    ACCESS_TOKEN_EXPIRE_MINUTES: int
+    # jwt (OnlyOffice signing uses ONLYOFFICE_JWT_SECRET; user auth uses Redis session cookies)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080
+
+    # Session & CSRF cookie settings
+    SESSION_COOKIE_NAME: str = "session_id"
+    CSRF_COOKIE_NAME: str = "csrf_token"
+    CSRF_HEADER_NAME: str = "X-CSRF-TOKEN"
+    COOKIE_DOMAIN: str | None = None
+    COOKIE_SECURE: bool | None = None
+    ALLOWED_ORIGIN_REGEX: str = (
+        r"^https?://([a-zA-Z0-9-]+\.)*(speeddoc\.cn|speed\.localhost|localhost|127\.0\.0\.1)(:\d+)?$"
+    )
 
     # nodejs服务地址
     NODEJS_SERVICE_URL: str

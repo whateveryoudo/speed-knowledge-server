@@ -1,10 +1,10 @@
 """安全相关"""
 
-from typing import Optional
-from fastapi import HTTPException, status, Request, Depends
+import json
+import secrets
+from typing import Any, Optional
+from fastapi import Request, Depends
 from passlib.context import CryptContext
-from jose import JWTError, jwt
-from datetime import timedelta, datetime
 from app.core.config import settings
 from app.core.redis_client import get_redis
 from app.common.enums.auth import EmailScene
@@ -118,45 +118,76 @@ def get_password_hash(plain_passord: str) -> str:
     return pwd_context.hash(plain_passord)
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """创建访问令牌"""
-    to_encode = data.copy()
-
-    # JWT 规范要求 sub 为字符串
-    subject = to_encode.get("sub")
-    if subject is not None:
-        to_encode["sub"] = str(subject)
-
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(
-            minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
-        )
-
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(
-        to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM
-    )
-    print(encoded_jwt)
-    return encoded_jwt
+SESSION_REDIS_PREFIX = "auth:session:"
+TICKET_REDIS_PREFIX = "auth:ticket:"
 
 
-def decode_access_token(token: str) -> dict:
-    """解码访问令牌"""
+def create_session(
+    redis_client: redis.Redis,
+    user_id: int,
+    expires_minutes: Optional[int] = None,
+) -> tuple[str, str]:
+    """Create an opaque Redis-backed session and a paired CSRF token."""
+    session_id = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(32)
+    ttl_seconds = (expires_minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES) * 60
+    redis_client.setex(f"{SESSION_REDIS_PREFIX}{session_id}", ttl_seconds, str(user_id))
+    return session_id, csrf_token
+
+
+def get_session_user_id(redis_client: redis.Redis, session_id: str) -> Optional[int]:
+    """Look up the user ID associated with an active Redis session."""
+    if not session_id:
+        return None
+    raw = redis_client.get(f"{SESSION_REDIS_PREFIX}{session_id}")
+    if raw is None:
+        return None
     try:
-        print(token)
-        payload = jwt.decode(
-            token,
-            settings.SECRET_KEY,
-            algorithms=[settings.ALGORITHM],
-            options={"verify_exp": True},
-        )
-        return payload
-    except JWTError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="无效的令牌"
-        )
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def revoke_session(redis_client: redis.Redis, session_id: str) -> None:
+    """Revoke an active Redis session immediately."""
+    if session_id:
+        redis_client.delete(f"{SESSION_REDIS_PREFIX}{session_id}")
+
+
+def create_ticket(
+    redis_client: redis.Redis,
+    scope: str,
+    payload: dict[str, Any],
+    ttl_seconds: int = 120,
+) -> str:
+    """Create a short-lived opaque ticket stored in Redis for WebSocket or OnlyOffice access."""
+    ticket = secrets.token_urlsafe(32)
+    redis_client.setex(
+        f"{TICKET_REDIS_PREFIX}{scope}:{ticket}",
+        ttl_seconds,
+        json.dumps(payload),
+    )
+    return ticket
+
+
+def verify_ticket(
+    redis_client: redis.Redis,
+    scope: str,
+    ticket: str,
+    *,
+    consume: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Verify a short-lived Redis ticket and return its payload if valid."""
+    if not ticket:
+        return None
+    key = f"{TICKET_REDIS_PREFIX}{scope}:{ticket}"
+    raw = redis_client.getdel(key) if consume else redis_client.get(key)
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def verify_captcha(

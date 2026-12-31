@@ -11,7 +11,6 @@ import { Database } from "@hocuspocus/extension-database";
 import { TiptapTransformer } from "@hocuspocus/transformer";
 import { DocumentContentService } from "../document-content/document-content.service";
 import { DocumentEditHistoryService } from "../document-edit-history/document-edit-history.service";
-import { AuthService } from "../auth/auth.service";
 import { DocumentService } from "../document/document.service";
 import { VectorSyncService } from "../vector-sync/vector-sync.service";
 import { DocumentType } from "@/enums/document";
@@ -40,7 +39,6 @@ export class CollaborationService implements OnModuleInit {
     private documentContentService: DocumentContentService,
     private documentEditHistoryService: DocumentEditHistoryService,
     private notificationService: NotificationService,
-    private authService: AuthService,
     private documentService: DocumentService,
     private vectorSyncService: VectorSyncService,
     private httpService: HttpService,
@@ -137,20 +135,28 @@ export class CollaborationService implements OnModuleInit {
       });
     }
   }
-  private async verifyUserPermission(token: string, documentName: string) {
-    // 调用python服务,校验用户是否有编辑权限
+  private async verifyCollaborationTicket(ticket: string, documentName: string) {
+    // Validate short-lived WS ticket and document edit permission via Python service
     const response = await firstValueFrom(
-      this.httpService.get<boolean>(
+      this.httpService.get<{
+        data?: { user: { id: number; username: string; nickname?: string; avatar?: string }; can_edit: boolean };
+        user?: { id: number; username: string; nickname?: string; avatar?: string };
+        can_edit?: boolean;
+      }>(
         `${process.env.PYTHON_SERVER_URL}/api/v1/internal/document/${documentName}/valid`,
         {
           headers: {
             "X-Internal-Token": process.env.INTERNAL_SERVICE_TOKEN,
-            Authorization: `Bearer ${token}`,
+            "X-WS-Ticket": ticket,
           },
         },
       ),
     );
-    return response.data;
+    const payload = response.data?.data ?? response.data;
+    return {
+      user: payload?.user,
+      canEdit: Boolean(payload?.can_edit),
+    };
   }
   onModuleInit() {
     const documentContentService = this.documentContentService;
@@ -162,35 +168,34 @@ export class CollaborationService implements OnModuleInit {
     const yStateToSheetJson = this.yStateToSheetJson;
     const syncVectorKnowledgeId = this.SYNC_VECTOR_KNOWLEDGE_ID;
     const debounceHandleMention = this.debounceHandleMention.bind(this);
-    const verifyUserPermission = this.verifyUserPermission.bind(this);
+    const verifyCollaborationTicket = this.verifyCollaborationTicket.bind(this);
     // 配置Hocuspocus服务器
     this.hocuspocusServer = new Hocuspocus({
       name: "Speed Editor Collaboration Server",
       onAuthenticate: async (context) => {
-        // token校验
-        const token = context.token;
-        if (!token) {
-          throw new Error("Unauthorized: No token provided");
+        // Validate short-lived WebSocket ticket
+        const ticket = context.token;
+        if (!ticket) {
+          throw new Error("Unauthorized: No ticket provided");
         }
-        const decoded = await this.authService.verifyTokenAndGetUser(token);
-        if (!decoded) {
-          throw new Error("Unauthorized: Invalid token");
-        }
-        // 这里调用python端接口获取当前用户权限（是否能够编辑当前文档）,TODO:感觉是不是前端调用传入进来好点？
-        const canIEdit = await verifyUserPermission(
-          token,
+        const { user, canEdit } = await verifyCollaborationTicket(
+          ticket,
           context.documentName,
         );
-        if (!canIEdit) {
+        if (!user) {
+          throw new Error("Unauthorized: Invalid or expired ticket");
+        }
+        if (!canEdit) {
           throw new UnauthorizedException(
             "Unauthorized: User does not have edit permission",
           );
         }
 
         // 存入访问次数，增加到document_base表中
-        this.syncViewCount(context.documentName, decoded.id);
+        this.syncViewCount(context.documentName, user.id);
         return {
-          user: decoded,
+          user,
+          token: ticket,
         };
       },
       extensions: [

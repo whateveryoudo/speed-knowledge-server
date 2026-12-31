@@ -8,6 +8,7 @@ from sqlalchemy import JSON
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.core.config import settings
+from app.core.csrf import validate_origin_and_csrf
 from app.api.v1.api import api_router
 from app.schemas.response import BaseResponse
 from app.task.scheduler import start_scheduler
@@ -112,12 +113,27 @@ app.openapi = custom_openapi
 # ========== CORS 配置 ==========
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=settings.ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def csrf_and_origin_middleware(request: Request, call_next):
+    """Enforce Origin validation and Double Submit Cookie CSRF checks on mutating requests."""
+    error_detail = validate_origin_and_csrf(request)
+    if error_detail:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content=BaseResponse.error_response(
+                err_code=status.HTTP_403_FORBIDDEN,
+                err_message=error_detail,
+            ).model_dump(),
+        )
+    return await call_next(request)
 
 # ========== 异常处理器 ==========
 
@@ -210,23 +226,25 @@ async def response_wrapper_middleware(request: Request, call_next):
                 body += chunk
 
             response_data = json.loads(body.decode("utf-8"))
-            if isinstance(response_data, dict) and "success" in response_data:
-                headers = dict(response.headers)
-                # 原 Content-Length 可能与新内容不符，删除让框架重算
-                headers.pop("content-length", None)
-                return JSONResponse(
-                    status_code=response.status_code,
-                    content=response_data,
-                    headers=headers,
-                )
-            wrapped_data = BaseResponse.success_reponse(data=response_data).model_dump()
-            headers = dict(response.headers)
-            headers.pop("content-length", None)
-            return JSONResponse(
-                status_code=response.status_code,
-                content=wrapped_data,
-                headers=headers,
+            final_content = (
+                response_data
+                if isinstance(response_data, dict) and "success" in response_data
+                else BaseResponse.success_reponse(data=response_data).model_dump()
             )
+            new_response = JSONResponse(
+                status_code=response.status_code,
+                content=final_content,
+            )
+            # Preserve multi-value headers such as multiple Set-Cookie headers
+            for raw_key, raw_val in response.raw_headers:
+                key_lower = raw_key.decode("latin-1").lower()
+                if key_lower in ("content-length", "content-type"):
+                    continue
+                if key_lower == "set-cookie":
+                    new_response.raw_headers.append((raw_key, raw_val))
+                else:
+                    new_response.headers[key_lower] = raw_val.decode("latin-1")
+            return new_response
 
         except (json.JSONDecodeError, UnicodeDecodeError):
             return response

@@ -3,12 +3,11 @@
 from app.common.enums import SpaceMemberRole, TeamMemberRole
 from collections.abc import Sequence
 from fastapi import Depends, HTTPException, status, Query, Request, Header
-from typing import Generator, Union, Optional
+from typing import Generator, Optional
 from app.db.session import SessionLocal
 from sqlalchemy.orm.session import Session
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.models.user import User
-from app.core.security import decode_access_token
+from app.core.security import get_session_user_id, verify_ticket
 from app.services.user_service import UserService
 from app.models.knowledge import Knowledge
 from app.models.document import Document
@@ -46,73 +45,66 @@ def get_db() -> Generator:
         db.close()
 
 
-bearer_scheme = HTTPBearer(auto_error=True)
-optional_bearer_scheme = HTTPBearer(auto_error=False)
-
-
 _CREDENTIALS_EXCEPTION = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
-    detail="无效的令牌，请重新登录",
-    headers={"WWW-Authenticate": "Bearer"},
+    detail="未登录或会话已过期，请重新登录",
 )
 
 
-def _resolve_user_from_token(token: str, db: Session) -> User:
-    """从access_token中解析用户(这里提取公共方法，多个地方复用)"""
-    # 解密token
-    payload = decode_access_token(token)
-
-    if payload is None:
-        raise _CREDENTIALS_EXCEPTION
-
-    user_id = payload.get("sub")
+def _resolve_user_from_session(
+    request: Request, db: Session, redis_client: redis.Redis
+) -> Optional[User]:
+    """Resolve user from the HttpOnly session cookie backed by Redis."""
+    session_id = request.cookies.get(settings.SESSION_COOKIE_NAME)
+    if not session_id:
+        return None
+    user_id = get_session_user_id(redis_client, session_id)
     if user_id is None:
-        raise _CREDENTIALS_EXCEPTION
-
-    user = UserService(db).get_by_id(int(user_id))
-    if user is None:
-        raise _CREDENTIALS_EXCEPTION
-
-    return user
+        return None
+    return UserService(db).get_by_id(user_id)
 
 
 def get_optional_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(optional_bearer_scheme),
+    request: Request,
     db: Session = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis),
 ) -> Optional[User]:
-    """_summary_: 获取当前用户(可选)"""
-    if credentials is None:
-        return None
-    return _resolve_user_from_token(credentials.credentials, db)
+    """Get the current user from the session cookie if logged in."""
+    return _resolve_user_from_session(request, db, redis_client)
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    request: Request,
     db: Session = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis),
 ) -> User:
-    """_summary_: 获取当前用户(鉴权)"""
-    return _resolve_user_from_token(credentials.credentials, db)
-
-
-# 用于获取查询参数中的用户（可以用在一些直接用url访问的）
-def get_current_user_from_query(
-    access_token: str = Query(..., description="access_token"),
-    db: Session = Depends(get_db),
-) -> User:
-    """_summary_: 从查询参数中获取当前用户"""
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="无效的令牌，请重新登录",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    payload = decode_access_token(access_token)
-    if payload is None:
-        raise credentials_exception
-    user_id = payload.get("sub")
-    user = UserService(db).get_by_id(int(user_id))
+    """Require an authenticated user via the HttpOnly session cookie."""
+    user = _resolve_user_from_session(request, db, redis_client)
     if user is None:
-        raise credentials_exception
+        raise _CREDENTIALS_EXCEPTION
     return user
+
+
+def get_current_user_from_onlyoffice_ticket(
+    request: Request,
+    attachment_id: str,
+    ticket: Optional[str] = Query(None, description="Short-lived preview ticket"),
+    db: Session = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis),
+) -> User:
+    """Authenticate attachment preview/download via session cookie or scoped OnlyOffice ticket."""
+    user = _resolve_user_from_session(request, db, redis_client)
+    if user is not None:
+        return user
+
+    if ticket:
+        payload = verify_ticket(redis_client, "onlyoffice", ticket)
+        if payload and payload.get("attachment_id") == attachment_id:
+            ticket_user = UserService(db).get_by_id(int(payload["user_id"]))
+            if ticket_user is not None:
+                return ticket_user
+
+    raise _CREDENTIALS_EXCEPTION
 
 
 class VerifyDocumentPermission:

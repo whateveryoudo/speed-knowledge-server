@@ -4,7 +4,8 @@ import {
   OnGatewayDisconnect,
   WebSocketServer,
 } from "@nestjs/websockets";
-import { AuthService } from "../auth/auth.service";
+import { HttpService } from "@nestjs/axios";
+import { firstValueFrom } from "rxjs";
 import { Socket } from "socket.io";
 import { Logger } from "@nestjs/common";
 import { Server } from "socket.io";
@@ -23,19 +24,28 @@ export class NotificationGateway
   server: Server;
 
   private logger = new Logger(NotificationGateway.name);
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly httpService: HttpService) {}
 
   async handleConnection(client: Socket) {
     try {
-      const token =
-        (client.handshake.auth.token as string) ||
-        client.handshake.headers.authorization;
-      if (!token) {
-        throw new Error("Token is required");
+      const ticket = client.handshake.auth.ticket as string;
+      if (!ticket) {
+        throw new Error("Ticket is required");
       }
-      const user = await this.authService.verifyTokenAndGetUser(token);
+      const response = await firstValueFrom(
+        this.httpService.get<{ data?: { id: number }; id?: number }>(
+          `${process.env.PYTHON_SERVER_URL}/api/v1/internal/auth/ws-ticket/valid`,
+          {
+            headers: {
+              "X-Internal-Token": process.env.INTERNAL_SERVICE_TOKEN,
+              "X-WS-Ticket": ticket,
+            },
+          },
+        ),
+      );
+      const user = response.data?.data ?? response.data;
       if (!user?.id) {
-        throw new Error("Invalid token");
+        throw new Error("Invalid ticket");
       }
       client.data.userId = user.id;
       await client.join(this.userRoom(user.id));

@@ -279,7 +279,7 @@ class OnlyofficeService:
         return None
 
     def generate_config(
-        self, attachment: Attachment, mode: str = "view", access_token: str = ""
+        self, attachment: Attachment, mode: str = "view", ticket: str = ""
     ) -> Dict[str, Any]:
         """生成onlyoffice配置"""
         # 优先从 MIME 类型判断
@@ -314,8 +314,8 @@ class OnlyofficeService:
             if is_image or is_video
             else f"http://host.docker.internal:{settings.PORT}"
         )
-        document_url = f"{baseUrl}{settings.API_V1_STR}/attachment/preview/{attachment.id}?access_token={access_token}"
-        download_url = f"{baseUrl}{settings.API_V1_STR}/attachment/download/{attachment.id}?access_token={access_token}"
+        document_url = f"{baseUrl}{settings.API_V1_STR}/attachment/preview/{attachment.id}?ticket={ticket}"
+        download_url = f"{baseUrl}{settings.API_V1_STR}/attachment/download/{attachment.id}?ticket={ticket}"
         if is_image or is_video:
             """如果是图片或视频，简化配置"""
             config = {
